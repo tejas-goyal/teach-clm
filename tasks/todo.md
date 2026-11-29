@@ -97,8 +97,9 @@ for Docker and the model rebuilt 636/636 contexts identically, with identical gr
       edit and then the recorded edit were previewed: every preview equals the extractor's record and the
       runs continue exactly as recorded. Two commands (`ls -la` in log-triage seed 42) print filesystem
       details that cannot repeat; the loop is handed the recorded output there and they are counted.
-- [ ] Commit to a fresh branch off local main and push it for the co-author (do not fetch or merge
-      origin/main; user's instruction 2026-11-29)
+- [x] Committed to branch `agent-loop` off local main (7d3b42f) and pushed for the co-author: 5e3f3eb
+      (extractor and viewer), 2327359 (agent loop). origin/main was not fetched or merged, as instructed
+      2026-11-29; main will need a merge with the co-author's work later.
 - [ ] Backtest level 5 (after the push): live runs with the served model, ours vs Harbor
 Changes from the approved plan, and why:
 - The sandbox is a Modal Sandbox per episode, not a subprocess in the harness's own container. In one

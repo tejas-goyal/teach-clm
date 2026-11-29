@@ -26,6 +26,7 @@ teachclm/   the package (the QA task, reward and RL are still to come)
   tasks/contextbench.py   ContextBench tasks through our runner
   metrics/edits.py     one record per context edit, extracted from a saved run
   metrics/view.py      those edits as one HTML page: reasoning, command, harness reply, before/after diff
+  metrics/compare.py   two sets of runs of the same tasks, side by side
 tests/      pytest; tests that need runs/m2 or Modal are skipped when those are absent
 tasks/      todo.md (current state), lessons.md
 ```
@@ -63,6 +64,13 @@ async def main():
     print(reward)
 
 asyncio.run(main())   # needs OPENAI_API_KEY set to the key in .env, and `modal setup` done once
+```
+
+Or from the command line, against the server deployed by `infra/serve_vllm.py` (the key is read from `.env`):
+
+```bash
+uv run python -m teachclm.tasks.contextbench runs/m3/ours \
+    third_party/ContextBench/tasks/kv-store-R1000-seed42 --repeats 3
 ```
 
 The output folder has the layout of a Harbor trial, so the edit tools read it as is:
