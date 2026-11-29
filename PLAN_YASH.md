@@ -33,6 +33,18 @@ Once a teammate's piece lands, wiring it in takes about an hour.
   - **Chunk 3 done:** `agent/baselines.py` (Truncate, Summarize, Mem1Loop with MEM1's verbatim prompt and pruning), 9 tests. Note: Mem1Loop must call the raw completions API (its `<think>` tags clash with Qwen's reasoning parser).
   - **Chunk 1 done (GPU retriever):** 87.7 queries/s at 64 in flight (was 1.5), p50 0.60 s, warm single query 0.17 s; same top-3 and scores as the CPU flat index. Cold start ~50 s.
   - **Chunk 4 in progress:** `rl/qwen_chat.py` done. The live test PASS: our prompt token count = the server's; our tool-call parse = vLLM's `qwen3_coder`.
+  - **Chunk 4 code:**
+    - `rl/advantage.py` (6 tests);
+    - `rl/stepwise.py` (pure builder, 6 tests);
+    - `rl/stepwise_skyrl.py` (generator + `ClmTrainer` adding `w_eff·a_eff` on edit-only rows after SkyRL's GRPO broadcast);
+    - `rl/toy.py`;
+    - `infra/train_arm_a.py` (Modal launcher; SkyRL image + CLM leaf modules `--no-deps` + teachclm).
+  - **Chunk 4 done, M8 rewritten-context test PASS** (Qwen3.5-0.8B, 1×L40S, 8.5 min):
+    - 16 trajectories → 48 rows/step;
+    - 2/3 of the rows have non-prefix prompts;
+    - 3 steps, finite loss, reward 0.81 → 0.97 → 0.88;
+    - CLM bonus applied on 7/7/4 of 48 rows.
+  - **Finding:** with Qwen3.5 even a plain append is not a token-prefix extension, because the template drops the empty `<think>` block from earlier assistant turns when it re-renders history. Per-call (step-wise) samples are needed for this model regardless of context edits.
   - **Open question for the team:** CLM runs Qwen with thinking ON by default (`enable_thinking=True`). Decide on/off once, in `configs/base.yaml`, for evals and RL alike.
 
 ## Research findings this plan relies on
@@ -118,12 +130,12 @@ Each **chunk** is one unit to hand to Claude in auto mode. 🔒 = waits on a tea
 
 ### Chunk 4: Arm A generator, tested with a toy agent (~3 h). This is the M8 rewritten-context test.
 - [x] `rl/qwen_chat.py`: render with the stock Qwen3.5 template + bash tool; parse `qwen3_coder` tool calls; test parsing against a real reply from our vLLM server
-- [ ] `rl/advantage.py`: `clm_reward(em_frac, no_tool_call, format_fail)`, `a_eff(flops, success)` with the success gate and clip; unit tests on hand-made groups (fewer than 2 successes → 0, clip bounds, failures → 0)
-- [ ] `rl/stepwise.py`: generator emitting one sample per LM call (`is_last_step`, `trajectory_ids`, reward on the last step, `step_bonus` on edit-only steps); `ClmTrainer` adds `w_eff * step_bonus` to advantages after `super()`; `ClmPPOExp.get_generator` / `get_trainer`
-- [ ] Toy agent: a 3-turn episode whose turn 2 **deletes turn 1 from its own history** (prompt 2 is not a prefix extension)
-- [ ] `infra/train_arm_a.py`: Modal launcher (SkyRL image + our package); run toy on Qwen3.5-0.8B for 3 steps
-- [ ] **Exit:** ≥2 optimizer steps, finite loss, more training sequences than trajectories, the bonus visible in logged advantages → the M8 rewritten-context risk is closed
-- [ ] Commit + push to main
+- [x] `rl/advantage.py`: `clm_reward(em_frac, no_tool_call, format_fail)`, `a_eff(flops, success)` with the success gate and clip; unit tests on hand-made groups (fewer than 2 successes → 0, clip bounds, failures → 0)
+- [x] `rl/stepwise.py`: generator emitting one sample per LM call (`is_last_step`, `trajectory_ids`, reward on the last step, `step_bonus` on edit-only steps); `ClmTrainer` adds `w_eff * step_bonus` to advantages after `super()`; `ClmPPOExp.get_generator` / `get_trainer`
+- [x] Toy agent: a 3-turn episode whose turn 2 **deletes turn 1 from its own history** (prompt 2 is not a prefix extension)
+- [x] `infra/train_arm_a.py`: Modal launcher (SkyRL image + our package); run toy on Qwen3.5-0.8B for 3 steps
+- [x] **Exit:** ≥2 optimizer steps, finite loss, more training sequences than trajectories, the bonus visible in logged advantages → the M8 rewritten-context risk is closed
+- [x] Commit + push to main
 
 ### Chunk 5 🔒 H0/H1 (types stub + loop): wire into the team's code (~2 h)
 - [ ] If no stub by 14:00, push one from `implementation_plan.md` (with Tejas's OK) and tell the team
