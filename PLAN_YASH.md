@@ -35,6 +35,22 @@
   - Billing lags about an hour.
   - With the 2 evals (~$8), expect ~$150. That leaves ~$20 under $170, about the $15 retriever reserve for MEM1 arm T.
   - **Any further arm A compute should go on Tejas's credits** (see the resume note in item 4).
+**1b. Arm A checkpoint evals (done): same 300 grid tasks and settings as the zero-shot rows**
+
+| N | zero-shot CLM | arm A step 20 | arm A step 25 (final) | step 25 − zero-shot (paired, 95% CI) |
+|---|---|---|---|---|
+| 2 | 0.465 · 32% edit · 213 TF | 0.515 · 30% · 210 TF | 0.500 · 29% · 218 TF | +0.035 [−0.005, +0.075] |
+| 4 (trained) | 0.340 · 53% · 409 TF | 0.360 · 57% · 413 TF | 0.380 · 54% · 400 TF | +0.040 [−0.003, +0.083] |
+| 8 | 0.207 · 55% · 640 TF | 0.170 · 54% · 651 TF | 0.211 · 53% · 654 TF | +0.004 [−0.040, +0.046] |
+
+- **Read:**
+  - 25 LoRA steps of the CLM recipe give a small, consistent gain at N=2 and N=4 (+3.5–4 points), not significant at 95%, and none at N=8.
+  - Edit rate and FLOPs are unchanged. The policy has not learned to edit differently yet.
+  - Step 25 is now the best policy at N=4 (0.38 vs. Summarize 0.325, Truncate 0.34) at a third of Truncate's FLOPs, but within the CIs.
+- **For the poster:** "arm A (the CLM recipe, reproduced at our scale) barely moves the zero-shot policy in 25 steps". That is the baseline arm T has to beat, and it motivates denser per-edit credit.
+  - Caveat to state: 800 training episodes vs. the paper's far larger run.
+- Figure: `analysis/figures/arm_a_vs_grid.png`. Table: `uv run python analysis/compare.py gate-8k arm-a-run1-step20 arm-a-run1-step25`.
+- **Arm T must be evaluated with exactly this harness:** `run_eval` + `compare.py`, the same 300 tasks, temperature 0.7, 8K budget.
 - **Checkpoint serving verified:** vLLM 0.33 loads the adapters next to the base model. Recipe in `configs/eval_arm_a.yaml`; per-checkpoint configs in `configs/eval_arm_a_s*.yaml`.
 - **Deviation: success threshold 0.5 (not all-correct).** In the 3-step test with all-correct, `frac_a_eff_nonzero` was 0 at every step (success rate 0–3%), so CLM's efficiency term never fired and arm A reduced to plain GRPO. With "≥ 2 of 4 sub-questions correct" the a_eff gate gets groups with ≥ 2 successes. This is decision 1's planned fallback. **Arm T on MEM1 must use the same threshold** (it's a CLI flag: `--success-threshold 0.5`).
 - **Test run (3 steps, PASS):** finite losses; 666–881 training rows per step from 32 trajectories (step-wise works); 460–583 s per step; 21–28 LM calls per episode; ~4% edit-only steps; 0–3% format failures.
