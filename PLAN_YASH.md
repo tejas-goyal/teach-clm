@@ -1,5 +1,29 @@
 # Yash's part of teach-clm: infra + baselines + arm A + analysis
 
+## MORNING REPORT (overnight Sun Nov 29; updated as work progresses)
+
+**Status at ~03:25**
+- **Phase A (agent loop) built and pushed** (`84837b6`).
+  - It reproduces ClmAgent.run turn for turn in token space, for CLM + Full / Truncate / Summarize.
+  - 10/10 Linux loop tests pass on Modal; 55 local tests pass.
+  - Round 1: 3 independent reviewers (correctness, fidelity, completeness + integration). All must-fixes done; round 2 is running.
+- **Phase B (MEM1 task) built and pushed** (`937242a`, `6324b55`).
+  - Reviewed by 2 reviewers (correctness, validity); all must-fixes done.
+  - The live 9B episode runs end to end through the eval runner (smoke-1: CLM and Full both 0.5 on an N=2 task).
+- **Bug found by the smoke test and fixed:** the 9B called `search` as its own tool instead of via `bash`, losing its first 1–2 turns. The task text now says to run them through bash. Probe: 6/6 correct first calls.
+- **CLM settings switched to the paper's search-QA config** (bcp.yaml): shrink gate, urgent nudge from 90%, 6 rollback retries. Margin scaled to 1024 for 8K.
+
+**Tejas's `agent-loop` branch (pushed 03:17)**
+- **What it is:** it wraps the *unmodified* upstream ClmAgent (only the model call swapped), one Modal Sandbox per episode. Replay of the M2 runs: 636/636 contexts identical. It adds an edit extractor and viewer, and `preview_edit` (try an edit on a snapshot). Very good for arm T and BCP.
+- **Decision tonight:** MEM1 baselines + arm A run on OUR loop (`teachclm/agent/loop.py`).
+  - His wrapper covers the CLM agent only (no Full/Truncate/Summarize).
+  - Ours already does token-level RL and has light dependencies for the SkyRL image.
+  - All MEM1 policies stay on one loop, so the comparison is fair.
+- **To reconcile with Tejas:**
+  1. **Merge conflicts.** His branch was cut before tonight's pushes; both add `teachclm/agent/sandbox.py` and `teachclm/metrics/edits.py`. Suggested: rename his to `teachclm/agent/modal_sandbox.py`, and merge his Edit extractor/viewer with our checker in `metrics/` (different functions, same file name).
+  2. **Parity check before comparing arm T and arm A.** Run his upstream wrapper and our loop on the same MEM1 tasks with scripted replies: identical contexts. Then evaluate ALL checkpoints (A and T) with ONE harness (`infra/run_eval.py`).
+- **Arm T on MEM1:** needs branching. Use his `preview_edit`, or add a fork/snapshot to our loop (see the review notes).
+
 ## Team decisions, Sun Nov 29, ~2 AM (after a call with Tejas)
 
 - **Sahil is out** (traveling). M6 (prompt evolution) is dropped: all RL arms start from CLM's default prompt. The teacher and checker (M7) move to Yash.
