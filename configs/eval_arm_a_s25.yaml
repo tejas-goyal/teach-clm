@@ -9,10 +9,10 @@
 #       MSYS_NO_PATHCONV=1 stops Git Bash on Windows rewriting /ckpts/... into a Windows path)
 #   2. uv run modal run infra/run_eval.py --config configs/eval_arm_a.yaml
 # For another checkpoint change served_model + run_name (and the module list in step 1).
-run_name: arm-a-run1-step30
+run_name: arm-a-run1-step25
 episode_fn: teachclm.agent.loop:eval_episode
 vllm_app: teachclm-vllm-lora
-served_model: a30
+served_model: a25
 policies: [clm]
 task_files:
   - data/mem1/eval_hotpotqa_n2.jsonl
