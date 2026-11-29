@@ -116,6 +116,33 @@ def _supporting(meta: dict[str, Any]) -> list[dict[str, str]]:
     return out
 
 
+HOTPOT_DEV_PARQUET = ("https://huggingface.co/datasets/hotpotqa/hotpot_qa/resolve/main/distractor/"
+                      "validation-00000-of-00001.parquet")
+
+
+def hotpot_dev_supporting() -> dict[int, list[dict[str, str]]]:
+    """Supporting-fact sentences for HotpotQA dev from the original release (distractor setting),
+    by position. FlashRAG's dev copy loses them for most questions (its `context` keeps only some
+    paragraphs); FlashRAG's `dev_<i>` is the i-th question of the original file."""
+    import pandas as pd  # dev dependency; only needed to build task files
+
+    path = CACHE / "hotpotqa" / "orig_validation.parquet"
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with urllib.request.urlopen(HOTPOT_DEV_PARQUET, timeout=600) as r:
+            path.write_bytes(r.read())
+    out = {}
+    for i, row in enumerate(pd.read_parquet(path).itertuples()):
+        by_title = dict(zip(row.context["title"], row.context["sentences"]))
+        facts = []
+        for title, sid in zip(row.supporting_facts["title"], row.supporting_facts["sent_id"]):
+            sents = by_title.get(title)
+            if sents is not None and 0 <= sid < len(sents):
+                facts.append({"title": str(title), "sentence": str(sents[sid]).strip()})
+        out[i] = facts
+    return out
+
+
 def load_questions(source: str, split: str, path: Path | None = None,
                    levels: tuple[str, ...] | None = None) -> list[SubQuestion]:
     """`levels` keeps only HotpotQA questions of those difficulty levels (dev is all "hard")."""
@@ -135,6 +162,12 @@ def load_questions(source: str, split: str, path: Path | None = None,
                 aliases=[a for a in d.get("golden_answers") or [] if isinstance(a, str) and a.strip()],
                 supporting=_supporting(d.get("metadata") or {}),
             ))
+    if source == "hotpotqa" and split == "dev" and path is None:
+        orig = hotpot_dev_supporting()
+        for q in out:
+            i = int(q.id.rsplit("_", 1)[1])
+            if orig.get(i):
+                q.supporting = orig[i]
     return [q for q in out if q.aliases]
 
 
