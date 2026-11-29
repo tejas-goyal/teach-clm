@@ -23,7 +23,8 @@ from typing import Any
 
 from teachclm.metrics.edits import diff_text
 
-RUBRIC_VERSION = "v1"
+RUBRIC_VERSION = "v2"
+DIFF_MAX_CHARS = 60000  # ~15K tokens: large compactions are shown in full
 
 SYSTEM_PROMPT = """You judge one context edit made by an AI agent.
 
@@ -38,9 +39,10 @@ Score the edit from -2 to +2:
 
 Rules:
 - Judge only this edit, not the agent's earlier or later behaviour.
-- Information the agent has already recorded as a final answer is no longer needed in context.
+- A question whose recorded answer is marked CORRECT no longer needs its evidence in context. A question with no recorded answer, or an answer marked INCORRECT, still needs it.
 - A fact that was removed from a tool output but copied into a note is NOT lost.
 - Removing material that does not mention anything relevant to the gold answers is never harmful.
+- +1 and +2 require a meaningful removal: at least the MEANINGFUL REMOVAL size given below. A smaller edit scores 0 unless it loses needed information (then it is negative).
 
 Reply with JSON only: {"score": <integer -2..2>, "reason": "<one sentence>"}"""
 
@@ -52,12 +54,29 @@ class TeacherInput:
     answered: dict[int, str]             # answers already recorded, 1-based
     before: str                          # editable context before the edit
     after: str                           # editable context after the edit
+    answered_correct: dict[int, bool] = field(default_factory=dict)
+    budget_tokens: int = 0               # the agent's context budget
     meta: dict[str, Any] = field(default_factory=dict)
 
-    def key(self) -> str:
+    def key(self, extra: Any = None) -> str:
         payload = json.dumps([RUBRIC_VERSION, self.task_text, self.gold, sorted(self.answered.items()),
-                              self.before, self.after], ensure_ascii=False)
+                              sorted(self.answered_correct.items()), self.budget_tokens, self.before, self.after,
+                              extra], ensure_ascii=False)
         return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def mem1_teacher_input(task, edit: dict, budget_tokens: int, task_text: str | None = None) -> TeacherInput:
+    """TeacherInput for an edit record (teachclm.metrics.edits.EditRecord as dict) of a MEM1 task."""
+    from teachclm.metrics.edits import answered_correctly
+    from teachclm.tasks.mem1_qa import instruction
+
+    answered = {int(k): v for k, v in (edit.get("answered") or {}).items()}
+    return TeacherInput(
+        task_text=task_text or instruction(task), gold=mem1_gold_lines(task), answered=answered,
+        before=edit["before"], after=edit["after"],
+        answered_correct={k: answered_correctly(answered, task, k) for k in answered},
+        budget_tokens=budget_tokens, meta={"task_id": task.id, "turn": edit.get("turn")},
+    )
 
 
 def mem1_gold_lines(task) -> list[str]:
@@ -73,12 +92,26 @@ def mem1_gold_lines(task) -> list[str]:
 
 
 def build_messages(inp: TeacherInput) -> list[dict[str, str]]:
-    removed, added = diff_text(inp.before, inp.after)
-    answered = ", ".join(f"Q{k}={v!r}" for k, v in sorted(inp.answered.items())) or "none yet"
+    from teachclm.metrics.edits import MEANINGFUL_REMOVAL_FRACTION, MEANINGFUL_REMOVAL_TOKENS, approx_tokens
+
+    removed, added = diff_text(inp.before, inp.after, max_chars=DIFF_MAX_CHARS)
+
+    def mark(k):
+        if k not in inp.answered_correct:
+            return ""
+        return " (CORRECT)" if inp.answered_correct[k] else " (INCORRECT - still needs evidence)"
+
+    answered = ", ".join(f"Q{k}={v!r}{mark(k)}" for k, v in sorted(inp.answered.items())) or "none yet"
+    tb, ta = approx_tokens(inp.before), approx_tokens(inp.after)
+    meaningful = int(max(MEANINGFUL_REMOVAL_TOKENS, MEANINGFUL_REMOVAL_FRACTION * tb))
+    size = (f"SIZE: context ~{tb} tokens before, ~{ta} after (removed ~{tb - ta})"
+            + (f"; context budget {inp.budget_tokens} tokens" if inp.budget_tokens else "")
+            + f". MEANINGFUL REMOVAL: at least ~{meaningful} tokens.")
     user = (
         f"TASK (as the agent saw it):\n{inp.task_text}\n\n"
         f"GOLD ANSWERS AND EVIDENCE (hidden from the agent):\n" + "\n".join(inp.gold) + "\n\n"
         f"ANSWERS THE AGENT HAS ALREADY RECORDED: {answered}\n\n"
+        f"{size}\n\n"
         f"TEXT REMOVED BY THE EDIT:\n<<<\n{removed or '(nothing)'}\n>>>\n\n"
         f"TEXT ADDED BY THE EDIT:\n<<<\n{added or '(nothing)'}\n>>>\n\n"
         f"FULL CONTEXT AFTER THE EDIT:\n<<<\n{inp.after}\n>>>"
@@ -135,7 +168,8 @@ class Teacher:
             return json.load(r)
 
     async def score(self, inp: TeacherInput) -> dict[str, Any]:
-        key = inp.key()
+        key = inp.key(extra=[self.model, hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest(), self.max_tokens,
+                             DIFF_MAX_CHARS])
         cached = self.cache / f"{key}.json" if self.cache else None
         if cached and cached.exists():
             return json.loads(cached.read_text())

@@ -63,7 +63,9 @@ def test_instruction_lists_questions_and_tools():
 
 
 def test_built_eval_files_have_supporting_facts():
-    t = load_tasks("data/mem1/eval_hotpotqa_n4.jsonl")
+    from pathlib import Path
+
+    t = load_tasks(Path(__file__).resolve().parent.parent / "data/mem1/eval_hotpotqa_n4.jsonl")
     assert len(t) == 100 and all(x.n == 4 for x in t)
     assert sum(1 for x in t for q in x.subquestions if q.supporting) > 300
 
@@ -71,10 +73,17 @@ def test_built_eval_files_have_supporting_facts():
 def test_answer_command_and_reader(tmp_path, monkeypatch, capsys):
     path = tmp_path / "answers.json"
     monkeypatch.setenv("TEACHCLM_ANSWERS", str(path))
+    monkeypatch.setenv("TEACHCLM_N", "3")
     assert answer_main(["2", "Linda", "Davis"]) == 0
     assert answer_main(["2", "Reba"]) == 0          # overwrite
     assert answer_main(["x", "nope"]) == 2
-    assert read_answers(path) == {2: "Reba"}
+    assert answer_main(["\u00b2", "nope"]) == 2     # unicode digit
+    assert answer_main(["4", "out of range"]) == 2
+    path.write_text("not json")
+    assert answer_main(["1", "after corruption"]) == 0
+    assert read_answers(path) == {1: "after corruption"}
+    answer_main(["2", "Reba"])
+    assert read_answers(path) == {1: "after corruption", 2: "Reba"}
     assert "recorded answer 2" in capsys.readouterr().out
 
 

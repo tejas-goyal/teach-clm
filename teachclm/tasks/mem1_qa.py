@@ -87,7 +87,8 @@ def raw_path(source: str, split: str) -> Path:
         req.add_header("Range", f"bytes=0-{limit - 1}")
     with urllib.request.urlopen(req, timeout=600) as r:
         data = r.read()
-    if limit:  # drop the partial last line
+    if limit:  # the server may ignore Range; cut ourselves, then drop the partial last line
+        data = data[:limit]
         data = data[: data.rfind(b"\n") + 1]
     tmp = path.with_suffix(".tmp")
     tmp.write_bytes(data)
@@ -108,13 +109,17 @@ def _supporting(meta: dict[str, Any]) -> list[dict[str, str]]:
     return out
 
 
-def load_questions(source: str, split: str, path: Path | None = None) -> list[SubQuestion]:
+def load_questions(source: str, split: str, path: Path | None = None,
+                   levels: tuple[str, ...] | None = None) -> list[SubQuestion]:
+    """`levels` keeps only HotpotQA questions of those difficulty levels (dev is all "hard")."""
     out = []
     with open(path or raw_path(source, split), encoding="utf-8") as f:
         for line in f:
             if not line.strip():
                 continue
             d = json.loads(line)
+            if levels and (d.get("metadata") or {}).get("level") not in levels:
+                continue
             q = d["question"].strip()
             q = q if q.endswith("?") else q + "?"
             out.append(SubQuestion(
@@ -176,9 +181,12 @@ def instruction(task: Mem1Task) -> str:
 # ---------------------------------------------------------------------------------------
 # Grading (MEM1 qa_multiple.py normalization)
 # ---------------------------------------------------------------------------------------
+_PUNCT = set(string.punctuation)
+
+
 def normalize_answer(s: str) -> str:
     s = s.lower()
-    s = "".join(ch for ch in s if ch not in set(string.punctuation))
+    s = "".join(ch for ch in s if ch not in _PUNCT)
     s = re.sub(r"\b(a|an|the)\b", " ", s)
     return " ".join(s.split())
 
@@ -206,15 +214,16 @@ def f1(prediction: str | None, aliases: list[str]) -> float:
 
 def grade(task: Mem1Task, answers: dict[int, str]) -> dict[str, Any]:
     """`answers` maps 1-based question number -> answer text."""
+    n = len(task.subquestions)
     ems = [em(answers.get(i), q.aliases) for i, q in enumerate(task.subquestions, start=1)]
     f1s = [f1(answers.get(i), q.aliases) for i, q in enumerate(task.subquestions, start=1)]
     return {
-        "score": sum(ems) / task.n,
+        "score": sum(ems) / max(n, 1),
         "n_correct": sum(ems),
         "em": ems,
-        "f1": sum(f1s) / task.n,
-        "n_answered": sum(1 for i in range(1, task.n + 1) if answers.get(i)),
-        "success": all(ems),
+        "f1": sum(f1s) / max(n, 1),
+        "n_answered": sum(1 for i in range(1, n + 1) if answers.get(i)),
+        "success": n > 0 and all(ems),
     }
 
 
@@ -228,7 +237,8 @@ def main() -> None:
         for n in (2, 4, 8, 16):
             save_tasks(build_tasks(source, EVAL_SPLIT[source], n, 100, seed=0, questions=eval_qs),
                        out / f"eval_{source}_n{n}.jsonl")
-        train_qs = load_questions(source, TRAIN_SPLIT[source])
+        # dev HotpotQA is all "hard"; train on hard questions too so train matches eval
+        train_qs = load_questions(source, TRAIN_SPLIT[source], levels=("hard",) if source == "hotpotqa" else None)
         for n in (2, 4, 8):
             k = min(500, len(train_qs) // n)
             save_tasks(build_tasks(source, TRAIN_SPLIT[source], n, k, seed=0, questions=train_qs),

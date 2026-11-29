@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -59,14 +60,23 @@ def search_main(argv: list[str] | None = None) -> int:
 
 def answer_main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    if len(args) < 2 or not args[0].strip().isdigit():
+    if len(args) < 2 or not re.fullmatch(r"[0-9]+", args[0].strip()):
         print('usage: answer <question number> "<answer>"', file=sys.stderr)
         return 2
     k, text = int(args[0]), " ".join(args[1:]).strip()
-    path = Path(os.environ.get("TEACHCLM_ANSWERS", "answers.json"))
-    answers = json.loads(path.read_text()) if path.exists() else {}
-    answers[str(k)] = text
-    path.write_text(json.dumps(answers))
+    n = int(os.environ.get("TEACHCLM_N", "0") or 0)
+    if n and not 1 <= k <= n:
+        print(f"there are only {n} questions (1-{n})", file=sys.stderr)
+        return 2
+    if "TEACHCLM_ANSWERS" not in os.environ:
+        print("answer: TEACHCLM_ANSWERS is not set", file=sys.stderr)
+        return 1
+    path = Path(os.environ["TEACHCLM_ANSWERS"])
+    answers = read_answers(path)
+    answers[k] = text
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({str(i): v for i, v in answers.items()}))
+    os.replace(tmp, path)  # atomic: a crash never leaves a half-written file
     print(f"recorded answer {k}")
     return 0
 
@@ -77,9 +87,11 @@ def read_answers(path: str | Path) -> dict[int, str]:
         return {}
     try:
         raw = json.loads(p.read_text())
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, OSError):
         return {}
-    return {int(k): str(v) for k, v in raw.items() if str(k).isdigit()}
+    if not isinstance(raw, dict):
+        return {}
+    return {int(k): str(v) for k, v in raw.items() if re.fullmatch(r"[0-9]+", str(k))}
 
 
 if __name__ == "__main__":
