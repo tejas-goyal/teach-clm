@@ -1,5 +1,60 @@
 # Yash's part of teach-clm: infra + baselines + arm A + analysis
 
+## Team decisions, Sun Nov 29, ~2 AM (after a call with Tejas)
+
+- **Sahil is out** (traveling). M6 (prompt evolution) is dropped: all RL arms start from CLM's default prompt. The teacher and checker (M7) move to Yash.
+- **Datasets:** Yash runs **MEM1 multi-question QA**. Tejas runs **BrowseComp-Plus**, the paper's benchmark for its 9B numbers. Results on two datasets.
+- **Tonight (Yash's Modal credits, ~$170):**
+  - phases A–D: loop, task, eval runner, baseline grid (100 tasks per cell, N ∈ {2, 4, 8});
+  - **a shortened arm A run on MEM1** (~$85).
+  - Budget: smoke $10 · grid $50 · arm A test steps $25 · arm A run ~$85 · ~$15 kept for the retriever during tomorrow's MEM1 arm T.
+- **Tomorrow (Tejas's credits):** arm T on MEM1 (Yash) and arm T on BCP (Tejas), both on this repo's loop.
+  - The MEM1 arm T uses exactly arm A's settings (`configs/base.yaml`).
+  - BCP's arm T is compared against the paper's number, labelled as not matched.
+- **Teacher:** `deepseek-ai/DeepSeek-V4.1-Flash-1017` on SAIL (`https://api.sailresearch.com/v1`, course credits, $500). Tested: 1.4 s per call. Configured in `.env` as `TEACHER_BASE_URL` / `TEACHER_API_KEY` / `TEACHER_MODEL`.
+  - Yash builds `reward/teacher.py` + the MEM1 checker after phase D and runs them on the grid's CLM edits.
+  - The hand audit (~100 edits) is Yash's, Monday morning, before arm T launches.
+- **Thinking mode OFF everywhere.** Context-limit rule: 8K cap; pass if ≥50% of CLM episodes edit at N=4 and Full drops ≥10 points from N=2 to N=8; else retry at 4K once, else stop.
+
+## Revised plan, Sun Nov 29, 1 AM
+
+There has been no teammate activity on GitHub since Nov 11, so Yash takes M3 (stub + agent loop) and M4 (multi-question task) from Tejas and Sahil (announced in the group chat).
+- **Goal for Monday morning:** baselines (M5) + arm A on Qwen3.5-9B. That is the worst-case poster.
+- **Asked of teammates:** Tejas does arm T; Sahil does the teacher (M7) + starting prompt (M6). If they come through, they plug into the same loop.
+- **Poster framing:** arm A is labelled as CLM's recipe that *we reproduced* on multi-question QA; our method (teacher reward) is the next step, with results in the report.
+
+**Design choice that saves time:** one LM path for eval and RL. The loop renders prompts locally (`rl/qwen_chat.py`) and calls the model in token space: vLLM's `/v1/completions` for evals, SkyRL's engine for training. Exact token ids then come for free, so FLOPs are exact and eval behaves exactly like training.
+
+### Block A: Stub + agent loop (M3), ~3–4 h
+- [ ] `teachclm/trajectory.py`: `LMCall` (messages sent, prompt ids, response ids, logprobs, parsed message, edit-only flag, context tokens before/after) and `Episode` (task id, policy, calls, final answers, score, FLOPs, aux tokens, stop reason)
+- [ ] `teachclm/tasks/base.py`: `Task(id, instruction, gold, steps, meta)`, `grade(task, answers) -> score`
+- [ ] `teachclm/agent/lm.py`: `LMClient` protocol (`async generate(prompt_ids) -> (ids, logprobs, stop)`, like `EngineLLM`); `VllmCompletions` client over `/v1/completions` with token-id prompts
+- [ ] `teachclm/agent/sandbox.py`: `LocalSandbox`, a per-episode dir, async exec/upload/download, mapping CLM's `/tmp/.live_ctx` paths (Linux only: runs on Modal)
+- [ ] `teachclm/agent/policies.py`: `Policy` interface (system prompt, uses-context-file flag, `before_call(messages)` hook + aux tokens); `Clm` (CLM's prompt + `clm_harness` `ContextEnv`); `Full`; wrappers for Truncate / Summarize
+- [ ] `teachclm/agent/loop.py`: `run_episode(task, policy, lm, ...) -> Episode`; edit-only detection as CLM's `ctx_turn_is_free`
+- [ ] Tests: `context_string` round-trip; a fake-LM episode with one edit; first request uses CLM's exact system prompt
+- [ ] Smoke: one toy QA episode on Modal against the 9B server
+
+### Block B: Multi-question task (M4), ~2 h
+- [ ] `teachclm/tasks/mem1_qa.py`: build N-question tasks from FlashRAG HotpotQA + NQ (dev/test splits), keep sub-questions, gold aliases, supporting facts if present
+- [ ] Grader: per-sub-question EM (SQuAD normalization, like MEM1's `qa_multiple.py`, with the None check first); score = fraction correct
+- [ ] `search` command inside the sandbox: POST to the retriever, prints MEM1-format passages; answers are written to a file, then submitted
+- [ ] One real 9B episode end to end (search + edits + graded answers)
+
+### Block C: Eval runner + gates, ~2 h
+- [ ] `infra/run_eval.py`: grid YAML → Modal shards → `run_episode` → JSONL (episode, score, FLOPs, edits) on volume `teachclm-runs`; summary table per cell
+- [ ] Mem1Loop policy (raw-completion text protocol)
+- [ ] Gates: pick N + context cap so the CLM policy must edit and Full degrades; measure the zero-shot edit rate
+
+### Block D: Baseline grid + arm A prep, ~3 h hands-on
+- [ ] Launch the M5 grid: Full, Truncate, Summarize, Mem1Loop, CLM zero-shot × N ∈ {2, 4, 8} × ~100 tasks
+- [ ] Arm A rollout = `run_episode` with `EngineLLM`; a few 2B steps; a few 9B steps → step time, memory; size steps/GPUs to Yash's remaining credits
+- [ ] Starting prompt for all arms = CLM's default (unless Sahil's M6 prompt is ready first)
+
+### Block E: Overnight + Monday morning
+- [ ] Launch arm A on the 9B (Sunday evening), checkpoints to volume `teachclm-ckpts`
+- [ ] Monday morning: evaluate the checkpoints on held-out tasks; plots (accuracy vs FLOPs per N; arm A training curve; edit behaviors)
+
 ## Context
 
 teach-clm trains Context Language Models (CLMs) to edit their own context, rewarded by an answer-aware teacher scoring each edit (arm T). We compare that against the paper's recipe (arm A). The team split puts Yash on:
