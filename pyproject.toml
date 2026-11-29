@@ -12,6 +12,7 @@ dependencies = [
   "modal>=1.5",
   "openai>=1.76",
   "python-dotenv>=1.0",
+  "anthropic>=2.14.0",
 ]
 
 [tool.uv.sources]
