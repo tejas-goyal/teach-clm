@@ -1,0 +1,18 @@
+# Arm T starting contexts: 400 TRAINING tasks (N=4, as arm A), CLM default prompt, 9B untrained.
+# Snapshot = pre-call state with the prompt >= 80% of the usable limit (0.8 x 6144 = 4915 tokens;
+# 80% of the nominal 8192 never occurs: the controller caps contexts at 6144).
+#   uv run modal run infra/run_eval.py --config configs/snapshots_mem1.yaml
+#   uv run python -m teachclm.rl.snapshots build snap-mem1 data/mem1/snapshots_mem1.jsonl
+run_name: snap-mem1
+episode_fn: teachclm.rl.snapshots:collect_episode
+policies: [clm]
+task_files:
+  - data/mem1/train_hotpotqa_n4.jsonl
+  - data/mem1/train_nq_n4.jsonl
+tasks_per_file: 200
+snapshot_min_tokens: 4915
+context_budget_tokens: 8192
+reserve_tokens: 2048
+temperature: 1.0   # arm A's training sampling
+top_p: 1.0
+concurrency: 8
