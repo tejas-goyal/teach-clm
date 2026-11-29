@@ -7,3 +7,5 @@ uv.lock.bak
 __pycache__/
 *.pyc
 analysis/.runs/
+analysis/.teacher_cache/
+analysis/out/

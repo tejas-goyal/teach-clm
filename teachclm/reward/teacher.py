@@ -141,7 +141,7 @@ def label(score: int | None) -> int | None:
 
 class Teacher:
     def __init__(self, base_url: str | None = None, api_key: str | None = None, model: str | None = None,
-                 concurrency: int = 16, max_tokens: int = 1024, cache_dir: str | Path | None = None,
+                 concurrency: int = 16, max_tokens: int = 4096, cache_dir: str | Path | None = None,
                  retries: int = 4):
         from dotenv import load_dotenv
 
@@ -157,11 +157,13 @@ class Teacher:
             self.cache.mkdir(parents=True, exist_ok=True)
         self.usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0, "parse_failures": 0}
 
-    def _post(self, messages: list[dict[str, str]]) -> dict[str, Any]:
+    def _post(self, messages: list[dict[str, str]], minimal_reasoning: bool = False) -> dict[str, Any]:
         import urllib.request
 
-        body = json.dumps({"model": self.model, "messages": messages, "temperature": 0,
-                           "max_tokens": self.max_tokens}).encode()
+        payload = {"model": self.model, "messages": messages, "temperature": 0, "max_tokens": self.max_tokens}
+        if minimal_reasoning:
+            payload["reasoning_effort"] = "minimal"
+        body = json.dumps(payload).encode()
         req = urllib.request.Request(self.base_url + "/chat/completions", body,
                                      {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=300) as r:
@@ -189,13 +191,24 @@ class Teacher:
         text = out["choices"][0]["message"].get("content") or ""
         s, reason = parse_score(text)
         usage = out.get("usage") or {}
+        fallback = False
+        if s is None:  # the model can spend its whole budget reasoning and never answer: retry once, minimal
+            fallback = True
+            try:
+                out = await asyncio.to_thread(self._post, build_messages(inp), True)
+                text = out["choices"][0]["message"].get("content") or ""
+                s, reason = parse_score(text)
+                extra = out.get("usage") or {}
+                usage = {k: usage.get(k, 0) + extra.get(k, 0) for k in ("prompt_tokens", "completion_tokens")}
+            except Exception:  # noqa: BLE001 - keep the unparsed result
+                pass
         self.usage["calls"] += 1
         self.usage["prompt_tokens"] += usage.get("prompt_tokens", 0)
         self.usage["completion_tokens"] += usage.get("completion_tokens", 0)
         self.usage["seconds"] += dt
         self.usage["parse_failures"] += s is None
         result = {"score": s, "label": label(s), "reason": reason, "seconds": round(dt, 2),
-                  "model": self.model, "rubric": RUBRIC_VERSION, "usage": usage}
+                  "model": self.model, "rubric": RUBRIC_VERSION, "usage": usage, "fallback_minimal": fallback}
         if cached and s is not None:
             cached.write_text(json.dumps(result))
         return result
