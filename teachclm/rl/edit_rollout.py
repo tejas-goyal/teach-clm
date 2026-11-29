@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import copy
 import importlib
+import inspect
 import json
 import os
 from typing import Any, Callable
@@ -105,10 +106,17 @@ async def edit_sample(snap: dict, lm, *, settings: dict, reward: Callable | None
         after_text = render_editable(messages, protect=protect)
         tokens_after = len(encode_prompt(messages, tools=[BASH_TOOL], tokenizer=lm.tokenizer,
                                          enable_thinking=enable_thinking))
-        score, info = (reward or reward_fn())(before_text, after_text, task, answered, len(prompt_ids), tokens_after)
-        out.update(reward=float(score), is_edit=True, info={**info, "tokens_before": len(prompt_ids),
-                                                             "tokens_after": tokens_after})
         out["before"], out["after"] = before_text, after_text
+        out["is_edit"] = True
+        try:
+            res = (reward or reward_fn())(before_text, after_text, task, answered, len(prompt_ids), tokens_after)
+            if inspect.isawaitable(res):  # LLM teacher: async calls
+                res = await res
+            score, info = res
+        except Exception as exc:  # noqa: BLE001 - a teacher failure must not become a "bad edit" signal
+            out.update(exclude=True, info={"reward_error": f"{type(exc).__name__}: {exc}"[:300]})
+            return out
+        out.update(reward=float(score), info={**info, "tokens_before": len(prompt_ids), "tokens_after": tokens_after})
         return out
     finally:
         sb.cleanup()
@@ -132,5 +140,6 @@ async def edit_rollout(prompt: list[dict], extras: dict, llm) -> EpisodeResult:
         steps=steps, score=res["reward"], success=False, reward=res["reward"],
         no_tool_call=res["action"] == "no_tool_call", format_failure=res["action"] == "format_error",
         stop_reason=gen.stop_reason if gen is not None else "error",
-        info={"snapshot": snap.get("id"), "action": res["action"], "is_edit": res["is_edit"], **res["info"]},
+        info={"snapshot": snap.get("id"), "action": res["action"], "is_edit": res["is_edit"],
+              "exclude": bool(res.get("exclude")), **res["info"]},
     )

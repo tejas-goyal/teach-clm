@@ -197,6 +197,7 @@ def train(a: dict) -> dict:
            "TEACHCLM_W_EFF": str(a["w_eff"]), "PYTHONPATH": SRC,
            "TEACHCLM_EPISODE_CFG": json.dumps(a["episode_cfg"]),
            "TEACHCLM_SUCCESS_THRESHOLD": str(a["success_threshold"]),
+           "TEACHCLM_EDIT_REWARD": a.get("edit_reward") or "formula",
            "TEACHCLM_RETRIEVER_URL": a.get("retriever_url") or "",
            "TEACHCLM_SANDBOX_BASE": "/var/tmp/teachclm"}
     cmd = [PY, "-m", "teachclm.rl.stepwise_skyrl", *_overrides(a, data_dir)]
@@ -253,7 +254,8 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
          batch: int = 4, n_samples: int = 4, n_questions: int = 4, budget: int = 8192, lr: float = 1e-5,
          lora_rank: int = 32, w_eff: float = 0.25, success_threshold: float = 1.0, ckpt_every: int = -1,
          run_name: str = "toy-rewrite", seed: int = 0, gpu_mem_util: float = 0.5, memory_gb: int = 32,
-         micro_train: int = 1, micro_fwd: int = 2, resume: bool = False, snapshots: str = ""):
+         micro_train: int = 1, micro_fwd: int = 2, resume: bool = False, snapshots: str = "",
+         edit_reward: str = "formula"):
     n_gpus = int(gpu.split(":")[1]) if ":" in gpu else 1
     mem1 = task in ("mem1", "mem1-edit")
     arm_t = task == "mem1-edit"
@@ -270,7 +272,7 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
         "resume": resume, "gpu_mem_util": gpu_mem_util, "micro_train": micro_train, "micro_fwd": micro_fwd,
         "rollout": ("teachclm.rl.edit_rollout:edit_rollout" if arm_t else
                     "teachclm.rl.mem1_rollout:clm_rollout" if mem1 else "teachclm.rl.toy:toy_rollout"),
-        "snapshots": snapshots,
+        "snapshots": snapshots, "edit_reward": edit_reward,
         "episode_cfg": episode_cfg,
         # lengths: the dataset prompt is just the task; a turn's prompt is the whole context (budget + template)
         "max_prompt": 2048 if mem1 else 512,
@@ -280,7 +282,12 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
         "retriever_url": (modal.Cls.from_name("teachclm-retriever", "Retriever")().web.get_web_url()
                           if mem1 and not arm_t else ""),
     }
-    fn = train.with_options(gpu=gpu, memory=memory_gb * 1024, cpu=16 if mem1 else 8)
+    opts = {}
+    if arm_t and edit_reward != "formula":
+        # the LLM teacher's endpoint and key (TEACHER_BASE_URL / TEACHER_API_KEY / TEACHER_MODEL); create once per
+        # workspace: modal secret create teachclm-teacher TEACHER_BASE_URL=... TEACHER_API_KEY=... TEACHER_MODEL=...
+        opts["secrets"] = [modal.Secret.from_name("teachclm-api-key"), modal.Secret.from_name("teachclm-teacher")]
+    fn = train.with_options(gpu=gpu, memory=memory_gb * 1024, cpu=16 if mem1 else 8, **opts)
     result = fn.remote(a)
     print("ARM_A_RESULT", json.dumps(result))
     print("PASS" if result["PASS"] else "FAIL")

@@ -135,3 +135,17 @@ def test_snapshot_then_one_sampled_edit_is_scored():
     res = asyncio.run(edit_sample(snap, ScriptedLM([]), settings=settings, reward=reward))
     assert res["action"] == "no_tool_call" and res["reward"] == 0.0
     assert "hello-marker hello-marker" in str(snap["messages"])
+
+
+def test_teacher_failure_is_left_out_not_scored_zero():
+    class Tid:
+        def __init__(self, i):
+            self.instance_id = i
+
+    mk = lambda r, info: EpisodeResult(steps=[StepRecord([1], [2, 3], [0.0, 0.0], edit_only=True)], score=r or 0.0,
+                                       success=False, reward=r, info={"is_edit": True, "action": "edit", **info})
+    eps = [mk(0.8, {}), mk(0.2, {}), mk(0.0, {"exclude": True, "reward_error": "Timeout"})]
+    out = build_stepwise_output(eps, [Tid("s"), Tid("s"), Tid("s")], w_eff=0.0)
+    assert out["rewards"][2] == pytest.approx(0.5)          # the group mean: does not move the baseline
+    assert out["loss_masks"][2] == [0, 0] and out["loss_masks"][0] == [1, 1]
+    assert out["rollout_metrics"]["armt/frac_excluded"] == pytest.approx(1 / 3)

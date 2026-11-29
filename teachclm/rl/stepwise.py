@@ -18,6 +18,7 @@ current policy, or returns None when the prompt is longer than the engine accept
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Hashable, Sequence
 
@@ -64,6 +65,18 @@ def build_stepwise_output(
     if len(episodes) != len(trajectory_ids):
         raise ValueError("one trajectory id per episode")
     groups = [group_of(t) for t in trajectory_ids]
+    # arm T: a sample whose reward could not be computed (teacher failure) is left out of the loss,
+    # and gets its group's mean reward so it does not shift the group's normalization
+    excluded = [bool(e.info.get("exclude")) for e in episodes]
+    if any(excluded):
+        by_group: dict = defaultdict(list)
+        for g, e, x in zip(groups, episodes, excluded):
+            if not x and e.reward is not None:
+                by_group[g].append(e.reward)
+        for g, e, x in zip(groups, episodes, excluded):
+            if x:
+                vals = by_group.get(g) or [0.0]
+                e.reward = sum(vals) / len(vals)
     a_eff = efficiency_by_group(groups, [e.flops for e in episodes], [e.success for e in episodes])
 
     out: dict[str, list] = {k: [] for k in (
@@ -89,7 +102,7 @@ def build_stepwise_output(
             out["prompt_token_ids"].append(list(s.prompt_ids))
             out["response_ids"].append(list(s.response_ids))
             out["rewards"].append(reward if last else 0.0)
-            out["loss_masks"].append([1] * len(s.response_ids))
+            out["loss_masks"].append([0 if ep.info.get("exclude") else 1] * len(s.response_ids))
             out["stop_reasons"].append(ep.stop_reason if last else "stop")
             out["rollout_logprobs"].append(list(s.logprobs))
             out["is_last_step"].append(last)
@@ -119,6 +132,7 @@ def build_stepwise_output(
         m = out["rollout_metrics"]
         m["armt/mean_reward"] = sum(e.reward for e in armt) / len(armt)
         m["armt/frac_edit"] = len(edits) / len(armt)
+        m["armt/frac_excluded"] = sum(1 for e in armt if e.info.get("exclude")) / len(armt)
         for k in ("space", "retention", "faithful"):
             vals = [float(e.info[k]) for e in edits if k in e.info]
             if vals:
