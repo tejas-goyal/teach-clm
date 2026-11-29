@@ -16,8 +16,17 @@ infra/      Modal apps
   serve_vllm.py    Qwen3.5-9B behind an OpenAI-compatible vLLM server
   retriever.py     Wikipedia-2018 e5 + FAISS retriever (the MEM1 / Search-R1 setup)
   skyrl_smoke.py   SkyRL step-wise GRPO + LoRA smoke test
-scripts/    repro_contextbench.sh: the paper's CLM agent on ContextBench via Harbor
-teachclm/   the package (empty so far; agent loop, tasks, metrics, reward, RL go here)
+scripts/
+  repro_contextbench.sh        the paper's CLM agent on ContextBench via Harbor and Docker
+  record_harbor_battery.py     records how Harbor's Docker container answers a set of probe commands
+teachclm/   the package (the QA task, reward and RL are still to come)
+  agent/sandbox.py     the container an episode's commands run in (a Modal Sandbox, no Docker)
+  agent/episode.py     the paper's agent loop outside Harbor: run_episode, preview_edit
+  agent/replay.py      a recorded run as scripted model replies and command outputs
+  tasks/contextbench.py   ContextBench tasks through our runner
+  metrics/edits.py     one record per context edit, extracted from a saved run
+  metrics/view.py      those edits as one HTML page: reasoning, command, harness reply, before/after diff
+tests/      pytest; tests that need runs/m2 or Modal are skipped when those are absent
 tasks/      todo.md (current state), lessons.md
 ```
 
@@ -35,6 +44,44 @@ uv run modal deploy infra/retriever.py
 ```
 
 Each file in `infra/` documents its own commands at the top. The ContextBench script needs a running Docker daemon (Colima works).
+
+## Running the agent loop
+
+We run the paper's loop itself (upstream `ClmAgent`, pinned) and replace only what surrounds it:
+the container (a Modal Sandbox in place of Docker), the trial runner, and optionally the model call.
+
+```python
+import asyncio
+from teachclm.agent.sandbox import ModalSandbox
+from teachclm.tasks.contextbench import load_task, run_task
+
+async def main():
+    task = load_task("third_party/ContextBench/tasks/kv-store-R1000-seed42")
+    async with await ModalSandbox.create(task.image, task.workdir, task.env) as sandbox:
+        reward = await run_task(task, "runs/m3/kv-store-R1000-seed42", sandbox,
+                                model="openai/qwen35-9b", api_base="https://<vllm endpoint>/v1")
+    print(reward)
+
+asyncio.run(main())   # needs OPENAI_API_KEY set to the key in .env, and `modal setup` done once
+```
+
+The output folder has the layout of a Harbor trial, so the edit tools read it as is:
+`uv run python -m teachclm.metrics.view runs/m3 --open`.
+
+For a task that is not ContextBench, build the agent yourself: `teachclm.agent.episode.Agent` takes
+upstream `ClmAgent`'s settings, and `run_episode(agent, instruction, sandbox)` runs it. Set
+`agent.lm` to an async function `(model, messages) -> response` to answer the model calls yourself.
+`preview_edit(agent, messages, reply, sandbox)` returns what an edit would do to the context
+without applying it.
+
+How we know this behaves like the Harbor runs (`uv run pytest`, plus `TEACHCLM_MODAL=1 uv run pytest`
+for the tests that start sandboxes):
+
+- Replaying the nine recorded M2 runs through our runner rebuilds every context the loop sent.
+- The same replay with every command really executed in a Modal sandbox does too.
+- The sandbox answers a battery of probe commands as Harbor's Docker container did
+  (`tests/fixtures/harbor_battery.json`; the known differences are listed in `agent/sandbox.py`).
+- Not yet done: live runs with the served model compared against Harbor runs.
 
 ## Built so far (M0–M2)
 

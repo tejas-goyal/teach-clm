@@ -41,6 +41,8 @@ The CLM RL recipe (from clm_rl/README.md). This is arm A, our baseline:
 - Efficiency channel. Among the successful trajectories in a group, `a_eff = clip((mean_flops − flops)/mean_flops, −1, 1)`. It is added only on turns whose only action is a context edit, with weight `w_eff = 0.25`. Failed trajectories and groups with fewer than two successes get 0.
 - Settings: lr 1e-6, KL 0.01, clip 0.2/0.28, DAPO dynamic sampling, a 0.3 penalty for no tool call, a 0.2 penalty for format failures.
 
+Superseded 2026-11-29: we run ClmAgent itself outside Harbor instead of writing our own loop (teachclm/agent/, README "Running the agent loop"). ClmAgent only asks its environment to run a command and move a file, so a Modal Sandbox can stand in for Docker; the model call is replaceable through one method; and an edit can be previewed on copies without the loop being paused. Replaying the nine recorded M2 runs this way rebuilds every context identically. The four reasons below are kept for the record; points 1, 2 and 4 are handled by the sandbox, the model-call seam and preview_edit, and point 3 (baselines) still needs its own loop in M5.
+
 Why write our own thin loop instead of running ClmAgent for everything:
 1. Harbor runs every episode in a Docker sandbox. That is awkward on Modal and too slow for RL rollouts. CLM's environment code only needs exec/upload/download, so a local per-episode sandbox is enough.
 2. RL needs exact token IDs from the rollout engine. ClmAgent hard-codes litellm calls.
