@@ -1,0 +1,27 @@
+# Checkpoint eval for arm A: the CLM policy with a trained LoRA adapter, on the M5 grid's tasks
+# and settings (so it compares directly with the zero-shot rows of gate-8k).
+#
+#   1. serve the adapter (one LoRA server; adapters load at startup on every container):
+#        TEACHCLM_VLLM_APP=teachclm-vllm-lora TEACHCLM_VLLM_MAX=4 \
+#        TEACHCLM_VLLM_LORA_MODULES="a5=/ckpts/arm-a/arm-a-9b-run1/export/global_step_5/policy/lora_adapter" \
+#          uv run modal deploy infra/serve_vllm.py
+#   2. uv run modal run infra/run_eval.py --config configs/eval_arm_a.yaml
+# For another checkpoint change served_model + run_name (and the module list in step 1).
+run_name: arm-a-run1-step5
+episode_fn: teachclm.agent.loop:eval_episode
+vllm_app: teachclm-vllm-lora
+served_model: a5
+policies: [clm]
+task_files:
+  - data/mem1/eval_hotpotqa_n2.jsonl
+  - data/mem1/eval_nq_n2.jsonl
+  - data/mem1/eval_hotpotqa_n4.jsonl
+  - data/mem1/eval_nq_n4.jsonl
+  - data/mem1/eval_hotpotqa_n8.jsonl
+  - data/mem1/eval_nq_n8.jsonl
+tasks_per_file: 50
+context_budget_tokens: 8192
+reserve_tokens: 2048
+temperature: 0.7
+top_p: 0.95
+concurrency: 8

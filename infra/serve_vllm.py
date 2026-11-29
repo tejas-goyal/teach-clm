@@ -9,6 +9,9 @@ Options, read at deploy time:
                              (mounted at /ckpts) are loaded at runtime with
                              POST /v1/load_lora_adapter {"lora_name": ..., "lora_path": "/ckpts/..."}
                              and then requested by `model=<lora_name>`.
+    TEACHCLM_VLLM_LORA_MODULES="a5=/ckpts/.../lora_adapter,a10=..."
+                             adapters loaded at startup (`--lora-modules`), so every container
+                             has them (runtime loading only reaches one container); implies LORA
     TEACHCLM_VLLM_APP=name   deploy under another app name, e.g. a LoRA server next to the base one
 
 Requests need `Authorization: Bearer $TEACHCLM_API_KEY` (Modal secret `teachclm-api-key`, local `.env`).
@@ -29,7 +32,8 @@ PORT = 8000
 MINUTES = 60
 
 MAX_CONTAINERS = int(os.environ.get("TEACHCLM_VLLM_MAX", "1"))
-LORA = os.environ.get("TEACHCLM_VLLM_LORA", "0") == "1"
+LORA_MODULES = os.environ.get("TEACHCLM_VLLM_LORA_MODULES", "")
+LORA = os.environ.get("TEACHCLM_VLLM_LORA", "0") == "1" or bool(LORA_MODULES)
 MAX_LORA_RANK = 32
 APP_NAME = os.environ.get("TEACHCLM_VLLM_APP", "teachclm-vllm")
 # The container imports this module again without our local env vars; forward them so the
@@ -38,6 +42,7 @@ settings = modal.Secret.from_dict({
     "TEACHCLM_VLLM_MAX": str(MAX_CONTAINERS),
     "TEACHCLM_VLLM_LORA": "1" if LORA else "0",
     "TEACHCLM_VLLM_APP": APP_NAME,
+    "TEACHCLM_VLLM_LORA_MODULES": LORA_MODULES,
 })
 
 app = modal.App(APP_NAME)
@@ -84,6 +89,8 @@ def serve():
     if LORA:
         cmd += ["--enable-lora", "--max-lora-rank", str(MAX_LORA_RANK), "--max-loras", "4"]
         env["VLLM_ALLOW_RUNTIME_LORA_UPDATING"] = "True"
+        if LORA_MODULES:
+            cmd += ["--lora-modules", *[m.strip() for m in LORA_MODULES.split(",") if m.strip()]]
     subprocess.Popen(cmd, env=env)
 
 

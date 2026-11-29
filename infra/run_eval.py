@@ -194,7 +194,7 @@ def main(config: str, summary_only: bool = False, shard_size: int = 16, limit: i
             raise SystemExit("uncommitted changes in teachclm/ or infra/: commit first (or --allow-dirty for a smoke test)")
         cfg["git_sha"] += "+dirty" if dirty else ""
         cfg["model_revision"] = REVISION
-        cfg["vllm_url"] = modal.Function.from_name("teachclm-vllm", "serve").get_web_url()
+        cfg["vllm_url"] = modal.Function.from_name(cfg.get("vllm_app", "teachclm-vllm"), "serve").get_web_url()
         cfg["retriever_url"] = modal.Cls.from_name("teachclm-retriever", "Retriever")().web.get_web_url()
         done = done_ids.remote(run_name)
         items = []
