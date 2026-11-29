@@ -202,7 +202,8 @@ def main(config: str, summary_only: bool = False, shard_size: int = 16, limit: i
             for file in cfg["task_files"]:
                 stem = Path(file).stem
                 have = set(done.get(f"{policy}/{stem}", []))
-                tasks = load_tasks(ROOT / file)[: cfg["tasks_per_file"]]
+                off = int(cfg.get("task_offset", 0))  # skip the first tasks (e.g. a second snapshot batch)
+                tasks = load_tasks(ROOT / file)[off: off + cfg["tasks_per_file"]]
                 if limit:
                     tasks = tasks[:limit]
                 items += [{"policy": policy, "file": stem, "task": t.to_dict()} for t in tasks if t.id not in have]

@@ -1,0 +1,18 @@
+# Arm T starting contexts, batch 2: 300 NEW training tasks (NQ train tasks 200-499, N=4; HotpotQA
+# train has only 208 N=4 tasks, all used in batch 1). Only contexts with < 1 search of room left
+# (>= 5644 tokens: Tejas's rule, where the harness's urgent nudge is already present).
+#   uv run modal run infra/run_eval.py --config configs/snapshots_mem1b.yaml
+#   uv run python -m teachclm.rl.snapshots build snap-mem1b data/mem1/snapshots_mem1b.jsonl
+run_name: snap-mem1b
+episode_fn: teachclm.rl.snapshots:collect_episode
+policies: [clm]
+task_files:
+  - data/mem1/train_nq_n4.jsonl
+task_offset: 200
+tasks_per_file: 300
+snapshot_min_tokens: 5644
+context_budget_tokens: 8192
+reserve_tokens: 2048
+temperature: 1.0
+top_p: 1.0
+concurrency: 8
