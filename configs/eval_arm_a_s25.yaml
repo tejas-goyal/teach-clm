@@ -11,7 +11,7 @@
 # For another checkpoint change served_model + run_name (and the module list in step 1).
 run_name: arm-a-run1-step25
 episode_fn: teachclm.agent.loop:eval_episode
-vllm_app: teachclm-vllm-lora
+vllm_app: teachclm-vllm-lora25
 served_model: a25
 policies: [clm]
 task_files:

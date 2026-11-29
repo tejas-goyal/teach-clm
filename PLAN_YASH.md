@@ -2,38 +2,40 @@
 
 ## MORNING REPORT (overnight Sun Nov 29; updated as work progresses)
 
-**Status at ~04:30: A–D done, arm A run launched (E), teacher sheet ready (T-prep)**
+**Status at ~09:45: A–D done; arm A trained 25 steps (stopped at the budget cap); checkpoint evals running; teacher sheet ready**
 
-**1. Arm A run (launched 04:10, detached Modal app `teachclm-arm-a`)**
-- **Command:** `modal run --detach infra/train_arm_a.py --task mem1 --model Qwen/Qwen3.5-9B --gpu H100:4 --steps 30 --batch 4 --n-samples 8 --n-questions 4 --budget 8192 --run-name arm-a-9b-run1 --memory-gb 128 --gpu-mem-util 0.5 --ckpt-every 5 --success-threshold 0.5`
-- **Settings:** 9B, LoRA 32, group 8, 4 tasks × 8 samples per step, lr 1e-5, MEM1 N=4, 8K budget, thinking off.
-- **Checkpoints:** every 5 steps → volume `teachclm-ckpts:/arm-a/arm-a-9b-run1/{ckpt,export}` (LoRA in PEFT format under `lora_adapter/`).
-- **Incident (05:00–05:50):**
-  - **What happened:**
-    - The first launch (128 GB host RAM) was OOM-killed during step 8. Each sleeping vLLM engine backs up ~18 GB to CPU, on top of FSDP state.
-    - Modal restarted the container *from scratch* (`resume_mode=null`), and I caught it at its step 3.
-    - About 5 steps of compute lost, ~$11.
-  - **Fix (`d7416d9`):**
-    - Relaunched at 05:48 with `--memory-gb 384 --resume`. It resumed from the step-5 checkpoint (trainer, dataloader and policy state).
-    - The launcher now auto-resumes from the latest checkpoint if the container restarts.
-    - It logs `CONTAINER_MEM_GB` every 2 min. That reads ~190–205 GB including file cache, so 128 GB was too small.
-  - Relaunch log: `modal app logs` for the newest `teachclm-arm-a` app.
-- **Actual pace:** 270–520 s per step (~6.5 min average), ~$20/h, so ~$2.2 per step. 30 steps ≈ 3.5 h ≈ $65–70; after the restart it should finish around 08:45.
-- **Per-step reward:** 0.31, 0.34, 0.46, 0.26, 0.66, 0.37, … Only 4 tasks per step, so it's noisy; judge the trend from checkpoint evals, not these.
-- **Efficiency term live:** 1–22 edit-only rows per step get a nonzero a_eff bonus (it was 0 in the all-correct test).
-- **Spend (Modal billing, whole account, at 05:25):** $48.7 total.
+**1. Arm A run `arm-a-9b-run1`: final checkpoint = step 25**
+- **Settings:** 9B, LoRA 32, group 8, 4 tasks × 8 samples per step, lr 1e-5, MEM1 N=4, 8K budget, thinking off, success = ≥ 2 of 4 correct (see the deviation below).
+- **Command (resumable):** `modal run --detach infra/train_arm_a.py --task mem1 --model Qwen/Qwen3.5-9B --gpu H100:4 --steps 30 --batch 4 --n-samples 8 --n-questions 4 --budget 8192 --run-name arm-a-9b-run1 --memory-gb 384 --gpu-mem-util 0.5 --ckpt-every 5 --success-threshold 0.5 --resume`
+- **Checkpoints:** every 5 steps on volume `teachclm-ckpts`. Under `arm-a/arm-a-9b-run1/`:
+  - `export/global_step_{5,10,15,20,25}/policy`: PEFT adapters, servable by vLLM;
+  - `ckpt/`: the full resume state.
+- **Three infrastructure incidents; the checkpoints survived each:**
+  1. **04:10 launch:** 128 GB host RAM was OOM-killed at step 8 (sleeping vLLM engines back up ~18 GB each to CPU). Modal restarted it from scratch.
+     - **Fix (`d7416d9`):** 384 GB; auto-resume from the latest checkpoint on any container restart; RAM logging. RAM then held flat at ~206 GB.
+  2. **08:45:** preempted by Modal at step 26. Auto-resume worked and continued from step 25.
+  3. **09:10:** Ray's control process (GCS) died during step 28's rollout, and training exited.
+     - **Not resumed:** arm A had cost $106 by then (test + OOM waste + preemption), above the planned $85. 5 more steps (~$15) plus evals plus the retriever reserve would exceed the cap.
+     - **To finish 30 steps later (~$15, ~45 min):** rerun the command above. It resumes from step 25.
+- **Training curve** (`analysis/figures/arm_a_run1_train.png`, data in `arm_a_run1_train_curve.json`):
+  - Per-step rollout score is noisy (only 4 tasks per step) and **flat**. 5-step means: 0.41, 0.34, 0.41, 0.35, 0.43.
+  - Edit-only calls stay ~4% of LM calls; the efficiency bonus fires on ~45% of episodes' edit steps.
+  - Read: 25 steps × 32 episodes at lr 1e-5 with LoRA is a small amount of RL; the paper used group 32 and far more steps. The checkpoint evals below are the real test.
+- **Checkpoint evals (running):** steps 20 and 25 on all 300 grid tasks (same settings as the zero-shot CLM row), LoRA served by `teachclm-vllm-lora`. Results → section 1b.
+- **Spend (Modal billing, whole account, at 09:20):** $135.
 
   | Item | Cost |
   |---|---|
-  | arm A (3-step test + first hour of this run) | $29.7 |
+  | arm A (test + run + incidents) | $106 |
+  | retriever (eval + arm A rollouts) | $15 |
   | vLLM for the grid | $9.4 |
-  | retriever | $5.9 |
-  | eval workers | $2.5 |
-  | LoRA test server | $0.9 |
+  | eval workers | $2.7 |
+  | LoRA servers | $1.4 |
 
-  - The M5 grid cost ~$12, not the $50 budgeted.
-  - Projected at the end of the run: ~$105, leaving ~$65 of the $170 → $15 retriever reserve for MEM1 arm T, ~$10 for checkpoint evals, ~$40 spare (~15 more arm A steps if wanted: `--resume --steps 45`).
-- **Checkpoint serving verified:** vLLM 0.33 loads the step-5 adapter (`export/global_step_5/policy`) next to the base model, and logprobs shift slightly vs. base, as expected. Recipe in `configs/eval_arm_a.yaml`.
+  - Billing lags about an hour.
+  - With the 2 evals (~$8), expect ~$150. That leaves ~$20 under $170, about the $15 retriever reserve for MEM1 arm T.
+  - **Any further arm A compute should go on Tejas's credits** (see the resume note in item 4).
+- **Checkpoint serving verified:** vLLM 0.33 loads the adapters next to the base model. Recipe in `configs/eval_arm_a.yaml`; per-checkpoint configs in `configs/eval_arm_a_s*.yaml`.
 - **Deviation: success threshold 0.5 (not all-correct).** In the 3-step test with all-correct, `frac_a_eff_nonzero` was 0 at every step (success rate 0–3%), so CLM's efficiency term never fired and arm A reduced to plain GRPO. With "≥ 2 of 4 sub-questions correct" the a_eff gate gets groups with ≥ 2 successes. This is decision 1's planned fallback. **Arm T on MEM1 must use the same threshold** (it's a CLI flag: `--success-threshold 0.5`).
 - **Test run (3 steps, PASS):** finite losses; 666–881 training rows per step from 32 trajectories (step-wise works); 460–583 s per step; 21–28 LM calls per episode; ~4% edit-only steps; 0–3% format failures.
 
