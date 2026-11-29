@@ -34,6 +34,9 @@ MINUTES = 60
 MAX_CONTAINERS = int(os.environ.get("TEACHCLM_VLLM_MAX", "1"))
 LORA_MODULES = os.environ.get("TEACHCLM_VLLM_LORA_MODULES", "")
 LORA = os.environ.get("TEACHCLM_VLLM_LORA", "0") == "1" or bool(LORA_MODULES)
+assert all(m.split("=", 1)[-1].strip().startswith("/ckpts/") for m in LORA_MODULES.split(",") if m.strip()), (
+    f"LoRA paths must be on the ckpts volume (/ckpts/...): {LORA_MODULES!r} "
+    "(Git Bash on Windows rewrites /paths in env vars: set MSYS_NO_PATHCONV=1)")
 MAX_LORA_RANK = 32
 APP_NAME = os.environ.get("TEACHCLM_VLLM_APP", "teachclm-vllm")
 # The container imports this module again without our local env vars; forward them so the

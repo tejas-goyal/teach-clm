@@ -2,9 +2,11 @@
 # and settings (so it compares directly with the zero-shot rows of gate-8k).
 #
 #   1. serve the adapter (one LoRA server; adapters load at startup on every container):
-#        TEACHCLM_VLLM_APP=teachclm-vllm-lora TEACHCLM_VLLM_MAX=4 \
-#        TEACHCLM_VLLM_LORA_MODULES="a5=/ckpts/arm-a/arm-a-9b-run1/export/global_step_5/policy/lora_adapter" \
+#        MSYS_NO_PATHCONV=1 TEACHCLM_VLLM_APP=teachclm-vllm-lora TEACHCLM_VLLM_MAX=4 \
+#        TEACHCLM_VLLM_LORA_MODULES="a5=/ckpts/arm-a/arm-a-9b-run1/export/global_step_5/policy" \
 #          uv run modal deploy infra/serve_vllm.py
+#      (export/global_step_N/policy holds the PEFT adapter SkyRL exports every ckpt_every steps;
+#       MSYS_NO_PATHCONV=1 stops Git Bash on Windows rewriting /ckpts/... into a Windows path)
 #   2. uv run modal run infra/run_eval.py --config configs/eval_arm_a.yaml
 # For another checkpoint change served_model + run_name (and the module list in step 1).
 run_name: arm-a-run1-step5
