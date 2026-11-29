@@ -9,3 +9,6 @@ __pycache__/
 analysis/.runs/
 analysis/.teacher_cache/
 analysis/out/
+
+# arm T snapshot datasets (large; rebuilt from the teachclm-runs volume)
+data/mem1/snapshots_*.jsonl

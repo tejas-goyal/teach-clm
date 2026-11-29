@@ -1,0 +1,16 @@
+# Arm T starting contexts, smoke test: 16 TRAINING tasks (N=4), CLM default prompt, 9B untrained.
+# Snapshots = pre-call states with the prompt >= 4644 tokens (3 searches below the 6144 limit).
+#   uv run modal run infra/run_eval.py --config configs/snapshots_smoke.yaml
+#   uv run python -m teachclm.rl.snapshots build snap-smoke data/mem1/snapshots_smoke.jsonl
+run_name: snap-smoke
+episode_fn: teachclm.rl.snapshots:collect_episode
+policies: [clm]
+task_files:
+  - data/mem1/train_hotpotqa_n4.jsonl
+  - data/mem1/train_nq_n4.jsonl
+tasks_per_file: 8
+context_budget_tokens: 8192
+reserve_tokens: 2048
+temperature: 1.0   # arm A's training sampling
+top_p: 1.0
+concurrency: 8
