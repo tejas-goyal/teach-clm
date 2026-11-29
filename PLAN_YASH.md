@@ -1,5 +1,8 @@
 # Yash's part of teach-clm: infra + baselines + arm A + analysis
 
+## CLEANUP (must do after arm T is done)
+- Delete Yash's SAIL key from Tejas's shared lab workspace: `MODAL_PROFILE=teel-lab-ace-ai uvx modal secret delete teachclm-teacher-yash` (created Nov 29 ~17:30 for arm T on MEM1).
+
 ## MORNING REPORT (overnight Sun Nov 29; updated as work progresses)
 
 **Status at ~09:45: A–D done; arm A trained 25 steps (stopped at the budget cap); checkpoint evals running; teacher sheet ready**

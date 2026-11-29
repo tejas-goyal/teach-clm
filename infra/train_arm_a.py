@@ -255,7 +255,7 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
          lora_rank: int = 32, w_eff: float = 0.25, success_threshold: float = 1.0, ckpt_every: int = -1,
          run_name: str = "toy-rewrite", seed: int = 0, gpu_mem_util: float = 0.5, memory_gb: int = 32,
          micro_train: int = 1, micro_fwd: int = 2, resume: bool = False, snapshots: str = "",
-         edit_reward: str = "formula"):
+         edit_reward: str = "formula", teacher_secret: str = "teachclm-teacher"):
     n_gpus = int(gpu.split(":")[1]) if ":" in gpu else 1
     mem1 = task in ("mem1", "mem1-edit")
     arm_t = task == "mem1-edit"
@@ -286,7 +286,7 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
     if arm_t and edit_reward != "formula":
         # the LLM teacher's endpoint and key (TEACHER_BASE_URL / TEACHER_API_KEY / TEACHER_MODEL); create once per
         # workspace: modal secret create teachclm-teacher TEACHER_BASE_URL=... TEACHER_API_KEY=... TEACHER_MODEL=...
-        opts["secrets"] = [modal.Secret.from_name("teachclm-api-key"), modal.Secret.from_name("teachclm-teacher")]
+        opts["secrets"] = [modal.Secret.from_name("teachclm-api-key"), modal.Secret.from_name(teacher_secret)]
     fn = train.with_options(gpu=gpu, memory=memory_gb * 1024, cpu=16 if mem1 else 8, **opts)
     result = fn.remote(a)
     print("ARM_A_RESULT", json.dumps(result))
