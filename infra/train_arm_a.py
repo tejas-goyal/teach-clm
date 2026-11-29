@@ -55,6 +55,10 @@ TOY_PROMPTS = [
 ]
 
 
+def _arm(a: dict) -> str:
+    return "arm-t" if a["task"] == "mem1-edit" else "arm-a"
+
+
 def _overrides(a: dict, data_dir: str) -> list[str]:
     n_gpus = a["n_gpus"]
     return [
@@ -115,8 +119,8 @@ def _overrides(a: dict, data_dir: str) -> list[str]:
         "trainer.project_name=teachclm-arm-a",
         f"trainer.run_name={a['run_name']}",
         "trainer.log_path=/tmp/skyrl-logs",
-        f"trainer.ckpt_path=/ckpts/arm-a/{a['run_name']}/ckpt",
-        f"trainer.export_path=/ckpts/arm-a/{a['run_name']}/export",
+        f"trainer.ckpt_path=/ckpts/{_arm(a)}/{a['run_name']}/ckpt",
+        f"trainer.export_path=/ckpts/{_arm(a)}/{a['run_name']}/export",
     ]
 
 
@@ -126,6 +130,11 @@ def _write_data(a: dict, data_dir: str) -> int:
 
     if a["task"] == "toy":
         rows = [{"prompt": [{"role": "user", "content": p}], "env_class": "gsm8k"} for p in TOY_PROMPTS]
+    elif a["task"] == "mem1-edit":  # arm T: one row per near-full snapshot (teachclm.rl.snapshots)
+        snaps = [json.loads(line) for line in open(f"{SRC}/{a['snapshots']}", encoding="utf-8") if line.strip()]
+        random.Random(a["seed"]).shuffle(snaps)
+        rows = [{"prompt": [{"role": "user", "content": s["id"]}], "env_class": "gsm8k",
+                 "snapshot_json": json.dumps(s)} for s in snaps]
     else:
         from teachclm.tasks.mem1_qa import load_tasks  # noqa: PLC0415 (runs in the container)
 
@@ -180,7 +189,7 @@ def train(a: dict) -> dict:
     threading.Thread(target=memlog, daemon=True).start()
     # a container restart (e.g. Modal retrying after a crash) continues from the latest checkpoint
     # instead of starting over and overwriting it
-    latest = f"/ckpts/arm-a/{a['run_name']}/ckpt/latest_ckpt_global_step.txt"
+    latest = f"/ckpts/{_arm(a)}/{a['run_name']}/ckpt/latest_ckpt_global_step.txt"
     if os.path.exists(latest) and not a.get("resume"):
         print(f"AUTO-RESUME: found checkpoint at step {open(latest).read().strip()} for {a['run_name']}", flush=True)
         a["resume"] = True
@@ -228,8 +237,13 @@ def train(a: dict) -> dict:
         "format_failure_rate": metric("clm/format_failure_rate"),
         "training_done": "Training done!" in log,
     }
+    if a["task"] == "mem1-edit":
+        for k in ("mean_reward", "frac_edit", "mean_space", "mean_retention", "mean_faithful", "frac_search",
+                  "frac_answer", "frac_no_tool_call", "frac_format_error"):
+            result[f"armt_{k}"] = [float(x) for x in re.findall(rf"armt/{k}=" + num, log)]
     result["PASS"] = (rc == 0 and result["training_done"] and len(losses) >= min(2, a["steps"]) and finite
-                      and bool(batch_num_seq) and all(n > n_traj for n in batch_num_seq) and len(bonus_lines) >= 1)
+                      and bool(batch_num_seq) and len(bonus_lines) >= 1
+                      and all(n > n_traj if a["task"] == "mem1" else n >= 1 for n in batch_num_seq))
     print("ARM_A_RESULT", json.dumps(result), flush=True)
     return result
 
@@ -239,9 +253,13 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
          batch: int = 4, n_samples: int = 4, n_questions: int = 4, budget: int = 8192, lr: float = 1e-5,
          lora_rank: int = 32, w_eff: float = 0.25, success_threshold: float = 1.0, ckpt_every: int = -1,
          run_name: str = "toy-rewrite", seed: int = 0, gpu_mem_util: float = 0.5, memory_gb: int = 32,
-         micro_train: int = 1, micro_fwd: int = 2, resume: bool = False):
+         micro_train: int = 1, micro_fwd: int = 2, resume: bool = False, snapshots: str = ""):
     n_gpus = int(gpu.split(":")[1]) if ":" in gpu else 1
-    mem1 = task == "mem1"
+    mem1 = task in ("mem1", "mem1-edit")
+    arm_t = task == "mem1-edit"
+    if arm_t:
+        assert snapshots and (ROOT / snapshots).exists(), "--snapshots data/mem1/<file>.jsonl (teachclm.rl.snapshots)"
+        w_eff = 0.0  # no CLM efficiency term in arm T
     episode_cfg = {"context_budget_tokens": budget, "max_tokens_per_turn": 2048, "max_steps": 40,
                    "enable_thinking": False, "edit_gate": "shrink",
                    "flops_model_key": "9b" if "9B" in model else None}
@@ -250,14 +268,17 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
         "n_questions": n_questions, "lr": lr, "lora_rank": lora_rank, "w_eff": w_eff,
         "success_threshold": success_threshold, "ckpt_every": ckpt_every, "run_name": run_name, "seed": seed,
         "resume": resume, "gpu_mem_util": gpu_mem_util, "micro_train": micro_train, "micro_fwd": micro_fwd,
-        "rollout": "teachclm.rl.mem1_rollout:clm_rollout" if mem1 else "teachclm.rl.toy:toy_rollout",
+        "rollout": ("teachclm.rl.edit_rollout:edit_rollout" if arm_t else
+                    "teachclm.rl.mem1_rollout:clm_rollout" if mem1 else "teachclm.rl.toy:toy_rollout"),
+        "snapshots": snapshots,
         "episode_cfg": episode_cfg,
         # lengths: the dataset prompt is just the task; a turn's prompt is the whole context (budget + template)
         "max_prompt": 2048 if mem1 else 512,
         "max_input": budget + 6144 if mem1 else 2048,
         "max_generate": 2048 if mem1 else 64,
         "temperature": 1.0, "top_p": 1.0,
-        "retriever_url": modal.Cls.from_name("teachclm-retriever", "Retriever")().web.get_web_url() if mem1 else "",
+        "retriever_url": (modal.Cls.from_name("teachclm-retriever", "Retriever")().web.get_web_url()
+                          if mem1 and not arm_t else ""),
     }
     fn = train.with_options(gpu=gpu, memory=memory_gb * 1024, cpu=16 if mem1 else 8)
     result = fn.remote(a)

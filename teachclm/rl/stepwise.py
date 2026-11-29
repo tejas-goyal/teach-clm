@@ -44,6 +44,7 @@ class EpisodeResult:
     format_failure: bool = False
     stop_reason: str = "stop"
     info: dict[str, Any] = field(default_factory=dict)
+    reward: float | None = None  # set by arm T rollouts (per-edit reward); None -> CLM's outcome reward
 
 
 def build_stepwise_output(
@@ -70,8 +71,8 @@ def build_stepwise_output(
         "rollout_logprobs", "is_last_step", "trajectory_ids", "step_bonus")}
     n_rows = n_edit_rows = n_non_prefix = 0
     for ep, tid, a in zip(episodes, trajectory_ids, a_eff):
-        reward = clm_reward(ep.score, success=ep.success, no_tool_call=ep.no_tool_call,
-                            format_failure=ep.format_failure)
+        reward = ep.reward if ep.reward is not None else clm_reward(
+            ep.score, success=ep.success, no_tool_call=ep.no_tool_call, format_failure=ep.format_failure)
         steps = [s for s in ep.steps if s.response_ids]
         if not steps:
             out["prompt_token_ids"].append([0]); out["response_ids"].append([0])
@@ -112,4 +113,17 @@ def build_stepwise_output(
         "clm/no_tool_call_rate": sum(e.no_tool_call for e in episodes) / n_ep,
         "clm/format_failure_rate": sum(e.format_failure for e in episodes) / n_ep,
     }
+    armt = [e for e in episodes if e.reward is not None]
+    if armt:
+        edits = [e for e in armt if e.info.get("is_edit")]
+        m = out["rollout_metrics"]
+        m["armt/mean_reward"] = sum(e.reward for e in armt) / len(armt)
+        m["armt/frac_edit"] = len(edits) / len(armt)
+        for k in ("space", "retention", "faithful"):
+            vals = [float(e.info[k]) for e in edits if k in e.info]
+            if vals:
+                m[f"armt/mean_{k}"] = sum(vals) / len(vals)
+        for act in ("search", "answer", "no_tool_call", "format_error"):
+            m[f"armt/frac_{act}"] = sum(1 for e in armt if e.info.get("action") == act) / len(armt)
+        print("ARMT_METRICS " + " ".join(f"{k}={v:.4f}" for k, v in m.items() if k.startswith("armt/")), flush=True)
     return out

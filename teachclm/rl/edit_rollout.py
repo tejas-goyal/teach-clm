@@ -1,0 +1,136 @@
+"""Arm T rollout on MEM1: one sampled reply from a near-full snapshot, rewarded per edit.
+
+Used by teachclm.rl.stepwise_skyrl (TEACHCLM_ROLLOUT=teachclm.rl.edit_rollout:edit_rollout). The
+dataset row carries a snapshot (teachclm.rl.snapshots): the exact messages an LM call of a CLM
+episode saw, the protected prefix and the answers recorded so far. The rollout rebuilds that
+state (fresh sandbox + ContextEnv with the eval settings), samples ONE reply from the current
+policy, runs it exactly as the agent loop would (ContextEnv.step: write the context file, run the
+command, apply any edit), and scores it:
+
+    applied edit (the context changed)  ->  reward function (default: edit_formula, Tejas's design)
+    anything else (search, answer, no tool call, cut off, rejected edit)  ->  0
+
+One row per sample; SkyRL's GRPO compares the group's samples of the same snapshot. The reward
+function is chosen with TEACHCLM_EDIT_REWARD ("formula", or "module:function" taking
+(before, after, task, answered, tokens_before, tokens_after) -> (score, info dict)).
+No search runs during arm T: a `search` reply is not an edit, and the retriever URL is unset so
+it fails fast.
+"""
+
+from __future__ import annotations
+
+import copy
+import importlib
+import json
+import os
+from typing import Any, Callable
+
+from clm_harness.context_env.edit_gate import resolve_allow_edit_growth
+from clm_harness.context_env.env import ContextEnv
+from clm_harness.context_env.paths import Paths
+from clm_harness.context_utils.context_string import render_editable
+from clm_harness.utils.tool_schemas import BASH_TOOL
+
+from teachclm.agent.lm import as_lm_client
+from teachclm.agent.loop import episode_settings, extract_tool_call
+from teachclm.agent.policies import OBS_CFG, make_policy
+from teachclm.agent.sandbox import LocalSandbox
+from teachclm.reward.edit_formula import edit_score
+from teachclm.rl.qwen_chat import encode_prompt, parse_completion
+from teachclm.rl.stepwise import EpisodeResult, StepRecord
+from teachclm.tasks.mem1_qa import Mem1Task
+
+
+def _formula(before, after, task, answered, tokens_before, tokens_after) -> tuple[float, dict]:
+    s = edit_score(before, after, task, answered, tokens_before=tokens_before, tokens_after=tokens_after)
+    return s.score, {"space": s.space, "retention": s.retention, "faithful": s.faithful}
+
+
+def reward_fn() -> Callable[..., tuple[float, dict]]:
+    name = os.environ.get("TEACHCLM_EDIT_REWARD", "formula")
+    if name == "formula":
+        return _formula
+    module, _, attr = name.partition(":")
+    return getattr(importlib.import_module(module), attr)
+
+
+def _cfg() -> dict:
+    return json.loads(os.environ.get("TEACHCLM_EPISODE_CFG", "{}") or "{}")
+
+
+async def edit_sample(snap: dict, lm, *, settings: dict, reward: Callable | None = None) -> dict[str, Any]:
+    """Rebuild a snapshot, sample one reply with `lm` (teachclm.agent.lm.LMClient), run and score it."""
+    task = Mem1Task.from_dict(snap["task"])
+    messages = copy.deepcopy(snap["messages"])
+    protect = int(snap["protect"])
+    answered = {int(k): v for k, v in (snap.get("answered") or {}).items()}
+    pol = make_policy("clm", settings["budget_tokens"], settings["reserve_tokens"])
+    pol.budget.protect_prefix = protect
+    sb = LocalSandbox(env={"TEACHCLM_RETRIEVER_URL": "http://127.0.0.1:9", "TEACHCLM_N": str(task.n)})
+    sb.answers_path.write_text(json.dumps({str(k): v for k, v in answered.items()}))
+    ctx = ContextEnv(paths=Paths(sb.paths_namespace()), budget=pol.budget, protect=protect, persistent_bash=True,
+                     command_timeout=min(int(settings["command_timeout"]), 30),
+                     observation_max_chars=settings["observation_max_chars"], obs_cfg=OBS_CFG,
+                     allow_edit_growth=resolve_allow_edit_growth(settings["edit_gate"]),
+                     context_budget_tokens=settings["budget_tokens"])
+    out: dict[str, Any] = {"reward": 0.0, "is_edit": False, "action": "none", "info": {}}
+    try:
+        await ctx.setup_dirs(sb)
+        enable_thinking = settings["enable_thinking"]
+        prompt_ids = encode_prompt(messages, tools=[BASH_TOOL], tokenizer=lm.tokenizer, enable_thinking=enable_thinking)
+        out["prompt_ids"] = list(prompt_ids)
+        gen = await lm.generate(prompt_ids, max_tokens=settings["max_tokens_per_turn"])
+        if gen is None:
+            out["action"] = "prompt_too_long"
+            return out
+        out.update(gen=gen)
+        msg, fmt_err = parse_completion(gen.text, tools=[BASH_TOOL], thinking=enable_thinking)
+        msg["content"] = msg.get("content") or ""
+        if gen.stop_reason == "length":
+            msg.pop("tool_calls", None)
+            fmt_err = True
+        action = extract_tool_call(msg)
+        out["action"] = "format_error" if fmt_err and action["type"] == "no_tool_call" else action["type"]
+        if action["type"] not in ("command", "done"):
+            return out
+        before_text = render_editable(messages, protect=protect)
+        command = action.get("command") or ""
+        obs = await ctx.step(command, messages, environment=sb, pending=msg)
+        if not obs.ctx_changed:
+            first = command.strip().split(maxsplit=1)[0] if command.strip() else ""
+            out["action"] = first if first in ("search", "answer") else (
+                "submit" if action["type"] == "done" else "other_command")
+            return out
+        out["action"] = "edit"
+        after_text = render_editable(messages, protect=protect)
+        tokens_after = len(encode_prompt(messages, tools=[BASH_TOOL], tokenizer=lm.tokenizer,
+                                         enable_thinking=enable_thinking))
+        score, info = (reward or reward_fn())(before_text, after_text, task, answered, len(prompt_ids), tokens_after)
+        out.update(reward=float(score), is_edit=True, info={**info, "tokens_before": len(prompt_ids),
+                                                             "tokens_after": tokens_after})
+        out["before"], out["after"] = before_text, after_text
+        return out
+    finally:
+        sb.cleanup()
+        try:
+            ctx.host_mirror.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+async def edit_rollout(prompt: list[dict], extras: dict, llm) -> EpisodeResult:
+    snap = json.loads(extras["snapshot_json"])
+    task = Mem1Task.from_dict(snap["task"])
+    settings = episode_settings({"context_budget_tokens": 8192, **_cfg()}, task.n)
+    res = await edit_sample(snap, as_lm_client(llm), settings=settings)
+    gen = res.get("gen")
+    steps = []
+    if gen is not None and gen.token_ids:
+        steps = [StepRecord(list(res["prompt_ids"]), list(gen.token_ids),
+                            list(gen.logprobs or [0.0] * len(gen.token_ids)), edit_only=res["is_edit"])]
+    return EpisodeResult(
+        steps=steps, score=res["reward"], success=False, reward=res["reward"],
+        no_tool_call=res["action"] == "no_tool_call", format_failure=res["action"] == "format_error",
+        stop_reason=gen.stop_reason if gen is not None else "error",
+        info={"snapshot": snap.get("id"), "action": res["action"], "is_edit": res["is_edit"], **res["info"]},
+    )

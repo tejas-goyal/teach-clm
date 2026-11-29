@@ -21,7 +21,8 @@ from __future__ import annotations
 import json
 import os
 import time
-from typing import Any, Optional
+import copy
+from typing import Any, Callable, Optional
 
 from clm_harness.context_env.edit_gate import resolve_allow_edit_growth
 from clm_harness.context_env.env import ContextEnv
@@ -128,7 +129,12 @@ async def run_episode(
     edit_gate: str = CLM_EDIT_GATE,
     keep_tokens: bool = False,
     sandbox: Optional[LocalSandbox] = None,
+    snapshot_hook: Optional[Callable[[dict], None]] = None,
 ) -> Episode:
+    """One episode. `snapshot_hook`, if given, is called before every LM call with the exact state the
+    call sees (a copy of the messages, the protected prefix length, the controller's token count,
+    the answers recorded so far): arm T starts its single-edit samples from these
+    (teachclm.rl.snapshots)."""
     t_start = time.time()
     pol = policy if isinstance(policy, Policy) else make_policy(policy, budget_tokens, reserve_tokens)
     budget = pol.budget
@@ -197,6 +203,10 @@ async def run_episode(
 
             prompt_ids = encode_prompt(messages, tools=[BASH_TOOL], tokenizer=lm.tokenizer,
                                        enable_thinking=enable_thinking)
+            if snapshot_hook is not None and pol.uses_ctx_file:
+                snapshot_hook({"messages": copy.deepcopy(messages), "protect": protect, "turn": n_lm_calls + 1,
+                               "step": step, "token_count": dec.token_count, "prompt_tokens": len(prompt_ids),
+                               "answered": {str(k): v for k, v in read_answers(sb.answers_path).items()}})
             gen = await lm.generate(prompt_ids, max_tokens=max_tokens_per_turn)
             n_lm_calls += 1
             if gen is None:
