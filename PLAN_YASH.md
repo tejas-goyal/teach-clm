@@ -2,7 +2,40 @@
 
 ## MORNING REPORT (overnight Sun Nov 29; updated as work progresses)
 
-**Status at ~03:25**
+**Status at ~04:30: A–D done, arm A run launched (E), teacher sheet ready (T-prep)**
+
+**1. Arm A run (launched 04:10, detached Modal app `teachclm-arm-a`)**
+- **Command:** `modal run --detach infra/train_arm_a.py --task mem1 --model Qwen/Qwen3.5-9B --gpu H100:4 --steps 30 --batch 4 --n-samples 8 --n-questions 4 --budget 8192 --run-name arm-a-9b-run1 --memory-gb 128 --gpu-mem-util 0.5 --ckpt-every 5 --success-threshold 0.5`
+- **Settings:** 9B, LoRA 32, group 8, 4 tasks × 8 samples per step, lr 1e-5, MEM1 N=4, 8K budget, thinking off.
+- **Checkpoints:** every 5 steps → volume `teachclm-ckpts:/arm-a/arm-a-9b-run1/{ckpt,export}` (LoRA in PEFT format under `lora_adapter/`).
+- **Expected:** ~8–10 min/step, so ~30 steps ≈ 4.5–5 h ≈ $75–85 at ~$16/h. It should finish around 09:00–09:30.
+- **Deviation: success threshold 0.5 (not all-correct).** In the 3-step test with all-correct, `frac_a_eff_nonzero` was 0 at every step (success rate 0–3%), so CLM's efficiency term never fired and arm A reduced to plain GRPO. With "≥ 2 of 4 sub-questions correct" the a_eff gate gets groups with ≥ 2 successes. This is decision 1's planned fallback. **Arm T on MEM1 must use the same threshold** (it's a CLI flag: `--success-threshold 0.5`).
+- **Test run (3 steps, PASS):** finite losses; 666–881 training rows per step from 32 trajectories (step-wise works); 460–583 s per step; 21–28 LM calls per episode; ~4% edit-only steps; 0–3% format failures.
+
+**2. M5 baseline grid (`gate-8k`, done): 50 tasks × 6 files (HotpotQA + NQ, N = 2/4/8) × 4 policies, 9B zero-shot, 8K budget**
+
+| N | Full | Truncate | Summarize | CLM (zero-shot) |
+|---|---|---|---|---|
+| 2 | 0.425 [.35,.50] · 94 TF | 0.470 · 601 TF | 0.470 · 225 TF | 0.465 [.40,.54] · 213 TF |
+| 4 | 0.220 [.16,.28] · 150 TF | 0.340 · 1209 TF | 0.325 · 432 TF | 0.340 [.28,.39] · 409 TF |
+| 8 | 0.109 [.08,.15] · 175 TF | 0.170 · 1828 TF | 0.187 · 689 TF | 0.207 [.17,.25] · 640 TF |
+
+Score = fraction of sub-questions correct (EM), with 95% bootstrap CI; TF = inference TFLOPs per episode (cache-aware, the paper's counter). Figure: `analysis/figures/m5.png`. Per-file table: `uv run python analysis/runs.py table gate-8k --by policy,file`.
+- **Readout:**
+  - Full collapses as N grows; 72–97% of its episodes hit the context limit at N ≥ 4.
+  - Zero-shot CLM matches Summarize and Truncate on accuracy, uses ~3× fewer FLOPs than Truncate (whose rewrites break the prefix cache every turn), and is about even with Summarize on FLOPs.
+  - So zero-shot CLM is **not yet better** than a summarizer. That's the gap RL (arms A and T) should open. For the poster: "trained CLM vs these four" is the headline comparison.
+  - CLM edits in 53–55% of episodes at N ≥ 4 (2.3–2.7 edits per episode). At N = 8, 44% of CLM episodes still end on the context limit, so there is room to improve.
+
+**3. Teacher sheet (T-prep):** see "Teacher on the grid's CLM edits" below. **Your morning job:** hand-label `analysis/out/gate-8k_audit.csv`, then run `uv run python analysis/teacher_sheet.py --score-audit analysis/out/gate-8k_audit.csv`.
+
+**4. To check when you wake up:**
+- `modal app logs teachclm-arm-a` (or the Modal dashboard): is it still running, and is the reward rising?
+- The billing page: actual spend.
+- **To extend or resume:** run the same command with `--resume --steps <new total>`. SkyRL resumes from the latest checkpoint in `ckpt/`.
+  - On Tejas's account, first copy the checkpoint over: `modal volume get teachclm-ckpts arm-a/arm-a-9b-run1 .` on yours, then `modal volume put teachclm-ckpts arm-a-9b-run1 arm-a/arm-a-9b-run1` on his.
+
+**Earlier status (~03:25)**
 - **Phase A (agent loop) built and pushed** (`84837b6`).
   - It reproduces ClmAgent.run turn for turn in token space, for CLM + Full / Truncate / Summarize.
   - 10/10 Linux loop tests pass on Modal; 55 local tests pass.

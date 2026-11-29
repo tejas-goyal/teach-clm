@@ -110,7 +110,7 @@ def _overrides(a: dict, data_dir: str) -> list[str]:
         "trainer.eval_interval=-1",
         f"trainer.ckpt_interval={a['ckpt_every']}",
         f"trainer.hf_save_interval={a['ckpt_every']}",
-        "trainer.resume_mode=null",
+        f"trainer.resume_mode={'latest' if a.get('resume') else 'null'}",
         "trainer.logger=console",
         "trainer.project_name=teachclm-arm-a",
         f"trainer.run_name={a['run_name']}",
@@ -224,7 +224,7 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
          batch: int = 4, n_samples: int = 4, n_questions: int = 4, budget: int = 8192, lr: float = 1e-5,
          lora_rank: int = 32, w_eff: float = 0.25, success_threshold: float = 1.0, ckpt_every: int = -1,
          run_name: str = "toy-rewrite", seed: int = 0, gpu_mem_util: float = 0.5, memory_gb: int = 32,
-         micro_train: int = 1, micro_fwd: int = 2):
+         micro_train: int = 1, micro_fwd: int = 2, resume: bool = False):
     n_gpus = int(gpu.split(":")[1]) if ":" in gpu else 1
     mem1 = task == "mem1"
     episode_cfg = {"context_budget_tokens": budget, "max_tokens_per_turn": 2048, "max_steps": 40,
@@ -234,7 +234,7 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
         "task": task, "model": model, "n_gpus": n_gpus, "steps": steps, "batch": batch, "n_samples": n_samples,
         "n_questions": n_questions, "lr": lr, "lora_rank": lora_rank, "w_eff": w_eff,
         "success_threshold": success_threshold, "ckpt_every": ckpt_every, "run_name": run_name, "seed": seed,
-        "gpu_mem_util": gpu_mem_util, "micro_train": micro_train, "micro_fwd": micro_fwd,
+        "resume": resume, "gpu_mem_util": gpu_mem_util, "micro_train": micro_train, "micro_fwd": micro_fwd,
         "rollout": "teachclm.rl.mem1_rollout:clm_rollout" if mem1 else "teachclm.rl.toy:toy_rollout",
         "episode_cfg": episode_cfg,
         # lengths: the dataset prompt is just the task; a turn's prompt is the whole context (budget + template)
