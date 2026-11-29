@@ -1,0 +1,61 @@
+# Shared settings for MEM1 QA. Arm A (CLM recipe) locks these when it launches; arm T on MEM1
+# must use exactly the same values so the two arms are comparable. Values marked TBD are set
+# from tonight's measurements (context-limit check, 9B step time) and filled in before arm A
+# launches. BrowseComp-Plus (Tejas) keeps the paper's settings where they differ (thinking ON).
+
+model:
+  name: Qwen/Qwen3.5-9B
+  revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a   # same as infra/serve_vllm.py
+  enable_thinking: false        # OFF on MEM1 (budget + steps); BCP uses ON to match the paper
+
+agent:
+  prompt: clm_default           # CLM's system prompt + terminal_agent_tasks template, unmodified
+  tool: bash                    # clm_harness.utils.tool_schemas.BASH_TOOL
+  context_budget_tokens: TBD    # chosen by the context-limit check (8192, else 4096)
+  context_budget_reserve_tokens: 2048   # ClmAgent default
+  max_steps: 40                 # task steps per episode (free context-edit turns don't count)
+  max_tokens_per_turn: 1024
+  observation_max_chars: 10000  # ClmAgent default
+  finish: submit                # `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+
+sampling:
+  eval:  {temperature: 0.7, top_p: 0.95}   # ClmAgent defaults
+  train: {temperature: 1.0, top_p: 1.0}
+
+task:
+  dataset: mem1_qa              # HotpotQA + NQ (FlashRAG), N questions per task
+  n_questions_train: TBD        # chosen by the context-limit check
+  eval_files: data/mem1/eval_{hotpotqa,nq}_n{N}.jsonl
+  train_files: data/mem1/train_{hotpotqa,nq}_n{N}.jsonl
+  reward: fraction of sub-questions exact-match correct (teachclm.tasks.mem1_qa.grade)
+  success: all sub-questions correct   # gates CLM's efficiency term
+
+rl:
+  trainer: skyrl@8adc1e5 step-wise GRPO (generator.step_wise_trajectories=true)
+  lora_rank: 32
+  lora_alpha: 64
+  group_size: 8                 # rollouts per task (paper: 32)
+  prompts_per_step: TBD         # set from 9B step time and budget
+  lr: 1.0e-5                    # LoRA (paper: 1e-6 full fine-tuning)
+  kl_coef: 0.0                  # off (paper: 0.01); same for every arm
+  clip_ratio_low: 0.2
+  clip_ratio_high: 0.28
+  dynamic_sampling: false       # paper uses DAPO dynamic sampling; zero-variance groups add no signal anyway
+  steps: TBD
+
+arm_a:
+  w_eff: 0.25                   # CLM efficiency weight (their code defaults to 1.0)
+  no_tool_call_penalty: 0.3     # failed trajectories only
+  format_failure_penalty: 0.2   # failed trajectories only
+
+teacher:
+  model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+  endpoint: https://api.sailresearch.com/v1
+  temperature: 0
+  rubric: teachclm.reward.teacher.SYSTEM_PROMPT (RUBRIC_VERSION v1)
+  scale: -2..2 (label = sign, -1/0/+1)
+
+eval:
+  checkpoint_every: TBD
+  episodes: full, final-answer graded (teachclm.tasks.mem1_qa.grade)
+  compute_logged: [gpu_hours, tokens_generated, cache_aware_flops, teacher_calls]
