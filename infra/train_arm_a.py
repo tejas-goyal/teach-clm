@@ -169,6 +169,21 @@ def train(a: dict) -> dict:
                 print("ckpt commit failed:", exc, flush=True)
 
     threading.Thread(target=committer, daemon=True).start()
+
+    def memlog():  # container RAM (cgroup), to see a slow leak before the OOM killer does
+        while not stop.wait(120):
+            for f in ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"):
+                if os.path.exists(f):
+                    print(f"CONTAINER_MEM_GB {int(open(f).read()) / 2**30:.1f}", flush=True)
+                    break
+
+    threading.Thread(target=memlog, daemon=True).start()
+    # a container restart (e.g. Modal retrying after a crash) continues from the latest checkpoint
+    # instead of starting over and overwriting it
+    latest = f"/ckpts/arm-a/{a['run_name']}/ckpt/latest_ckpt_global_step.txt"
+    if os.path.exists(latest) and not a.get("resume"):
+        print(f"AUTO-RESUME: found checkpoint at step {open(latest).read().strip()} for {a['run_name']}", flush=True)
+        a["resume"] = True
     env = {**os.environ, "SKYRL_DUMP_INFRA_LOG_TO_STDOUT": "1", "TEACHCLM_ROLLOUT": a["rollout"],
            "TEACHCLM_W_EFF": str(a["w_eff"]), "PYTHONPATH": SRC,
            "TEACHCLM_EPISODE_CFG": json.dumps(a["episode_cfg"]),
