@@ -21,5 +21,13 @@ contextbench = { path = "third_party/ContextBench", editable = true }
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
+
 [tool.setuptools.packages.find]
 include = ["teachclm*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]  # keeps third_party/ContextBench/tests out of a bare `pytest`
