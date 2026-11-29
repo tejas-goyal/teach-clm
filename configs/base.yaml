@@ -9,14 +9,23 @@ model:
   enable_thinking: false        # OFF on MEM1 (budget + steps); BCP uses ON to match the paper
 
 agent:
-  prompt: clm_default           # CLM's system prompt + terminal_agent_tasks template, unmodified
+  prompt: clm_default           # CLM's system prompt + open_problems task template (as in bcp.yaml), unmodified
   tool: bash                    # clm_harness.utils.tool_schemas.BASH_TOOL
   context_budget_tokens: TBD    # chosen by the context-limit check (8192, else 4096)
   context_budget_reserve_tokens: 2048   # ClmAgent default
-  max_steps: 40                 # task steps per episode (free context-edit turns don't count)
-  max_tokens_per_turn: 1024
-  observation_max_chars: 10000  # ClmAgent default
+  max_steps: 40                 # task steps per episode = max(40, 4N+8); free context-edit turns don't count
+  max_tokens_per_turn: 2048     # a reply cut off at this limit is never executed (format failure)
+  observation_max_chars: 10000  # ClmAgent default (a search result is ~2K chars)
+  command_timeout: 120
   finish: submit                # `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+  # CLM policy only: the paper's search-QA settings (clm_harness/configs/bcp.yaml)
+  edit_gate: shrink             # an applied edit must shrink the context
+  nudge_ratios: [0.25, 0.5, 0.75]
+  persistent_nudge_ratio: 0.9
+  max_num_retry_on_limit: 6
+  retry_edit_margin_tokens: 1024  # bcp.yaml uses 2048 at a 28672-token budget; scaled for 8K
+  # Baselines: CLM prompt without the context-file section (goal + budget sentence kept);
+  # Full gets the paper's fallback past the budget (one final turn, then stop).
 
 sampling:
   eval:  {temperature: 0.7, top_p: 0.95}   # ClmAgent defaults

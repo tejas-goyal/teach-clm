@@ -30,16 +30,22 @@ MINUTES = 60
 CLM_PIN = "clm @ git+https://github.com/facebookresearch/context-language-models.git@4831982"
 ROOT = Path(__file__).parent.parent
 
-image = (
+base_image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("git")
     .uv_pip_install("transformers>=4.57,<6", "tiktoken>=0.7", "pyyaml>=6", "pydantic>=2", "python-dotenv>=1",
-                    "numpy<3")
+                    "numpy<3", "pytest>=8", "jinja2>=3.1")
     .run_commands(f"pip install --no-deps '{CLM_PIN}'")
     .env({"HF_HOME": "/root/.cache/huggingface", "PYTHONUNBUFFERED": "1"})
-    .add_local_python_source("teachclm")
-    .add_local_dir(ROOT / "data", "/root/data")
 )
+
+
+def with_local_code(img: modal.Image) -> modal.Image:
+    """Local files go last (Modal mounts them at container start instead of rebuilding)."""
+    return img.add_local_python_source("teachclm", "infra").add_local_dir(ROOT / "data", "/root/data")
+
+
+image = with_local_code(base_image)
 
 app = modal.App("teachclm-eval")
 runs = modal.Volume.from_name("teachclm-runs", create_if_missing=True)
@@ -175,6 +181,16 @@ def main(config: str, summary_only: bool = False, shard_size: int = 16, limit: i
     assert len(set(stems)) == len(stems), "task files must have distinct names"
     assert all("/" not in p and p for p in cfg["policies"]), "policy names must not contain '/'"
     if not summary_only:
+        import subprocess
+
+        from teachclm.rl.qwen_chat import REVISION
+
+        cfg["git_sha"] = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True,
+                                        cwd=ROOT).stdout.strip()
+        dirty = subprocess.run(["git", "status", "--porcelain", "teachclm", "infra"], capture_output=True,
+                               text=True, cwd=ROOT).stdout.strip()
+        cfg["git_sha"] += "+dirty" if dirty else ""
+        cfg["model_revision"] = REVISION
         cfg["vllm_url"] = modal.Function.from_name("teachclm-vllm", "serve").get_web_url()
         cfg["retriever_url"] = modal.Cls.from_name("teachclm-retriever", "Retriever")().web.get_web_url()
         done = done_ids.remote(run_name)

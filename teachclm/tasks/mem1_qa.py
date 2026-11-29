@@ -67,6 +67,13 @@ class Mem1Task:
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
+    # teachclm.tasks.base.Task interface
+    def instruction(self) -> str:
+        return instruction(self)
+
+    def grade(self, answers: dict[int, str]) -> dict[str, Any]:
+        return grade(self, answers)
+
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "Mem1Task":
         return cls(d["id"], d["source"], d["split"], d["n"], [SubQuestion(**q) for q in d["subquestions"]])
@@ -167,11 +174,13 @@ def instruction(task: Mem1Task) -> str:
     return (
         f"Answer all {task.n} questions below. Use the Wikipedia search tool for facts you are not sure of.\n\n"
         f"{qs}\n\n"
-        "Tools available in your shell:\n"
+        "Two extra shell commands are installed. Run them through your `bash` tool like any other command:\n"
         '- `search "<query>"` prints the top 3 Wikipedia passages for a short keyword query. '
         "Search one question at a time.\n"
         '- `answer <question number> "<answer>"` records your answer to one question '
-        "(answering the same number again overwrites it).\n\n"
+        "(answering the same number again overwrites it).\n"
+        'For example, call `bash` with the command `search "Russian Civil War end date"`, '
+        'and later `answer 1 "1922"`.\n\n'
         "Answers must be short: just the entity, name, date, number or yes/no, with no explanation. "
         "Record an answer for every question (your best guess if unsure); unanswered questions count as wrong. "
         "When all answers are recorded, submit."

@@ -1,3 +1,5 @@
+import asyncio
+
 from teachclm.agent.baselines import (
     MEM1_PROMPT_TEMPLATE,
     PINNED,
@@ -68,14 +70,14 @@ def fake_lm(calls):
 def test_summarize_only_past_threshold():
     calls = []
     msgs = episode(2)
-    res = summarize(msgs, cap=10_000, count=count, lm=fake_lm(calls))
+    res = _summ(msgs, cap=10_000, count=count, lm=fake_lm(calls))
     assert not res.triggered and res.messages == msgs and calls == []
 
 
 def test_summarize_replaces_old_turns_keeps_recent_and_bills_tokens():
     calls = []
     msgs = episode(6)
-    res = summarize(msgs, cap=600, count=count, lm=fake_lm(calls), ratio=0.9, keep_recent=2)
+    res = _summ(msgs, cap=600, count=count, lm=fake_lm(calls), ratio=0.9, keep_recent=2)
     assert res.triggered
     assert res.messages[:PINNED] == msgs[:PINNED]
     assert res.messages[PINNED]["content"].startswith(SUMMARY_HEADER)
@@ -87,9 +89,9 @@ def test_summarize_replaces_old_turns_keeps_recent_and_bills_tokens():
 
 def test_summarize_folds_previous_summary_into_new_one():
     calls = []
-    first = summarize(episode(6), cap=600, count=count, lm=fake_lm(calls)).messages
+    first = _summ(episode(6), cap=600, count=count, lm=fake_lm(calls)).messages
     grown = first + turn(6) + turn(7) + turn(8)
-    second = summarize(grown, cap=600, count=count, lm=fake_lm(calls))
+    second = _summ(grown, cap=600, count=count, lm=fake_lm(calls))
     assert second.triggered
     assert sum(1 for m in second.messages if SUMMARY_HEADER in (m.get("content") or "")) == 1
     assert SUMMARY_HEADER in calls[1][1]["content"]  # the old summary was part of what got summarized
@@ -134,3 +136,15 @@ def test_mem1_actions_stops_and_close_tag():
     s = Mem1State(prompt="p", max_turns=2)
     assert mem1_stop(s) == ["</search>", "</answer>"]
     assert mem1_stop(Mem1State(prompt="p", max_turns=2, turn=1)) == ["</answer>"]
+
+
+def _summ(*args, **kw):
+    return asyncio.run(summarize(*args, **kw))
+
+
+def test_summarize_with_async_lm_and_empty_summary():
+    async def alm(request):
+        return "", 50, 0
+    msgs = episode(6)
+    res = _summ(msgs, cap=600, count=count, lm=alm)
+    assert not res.triggered and res.messages == msgs and res.aux_prefill_tokens == 50

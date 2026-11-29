@@ -1,0 +1,14 @@
+# End-to-end smoke: real 9B episodes for every policy on MEM1 tasks, with live search.
+run_name: smoke-2
+episode_fn: teachclm.agent.loop:eval_episode
+policies: [clm, full, truncate, summarize]
+task_files:
+  - data/mem1/eval_hotpotqa_n4.jsonl
+tasks_per_file: 2
+context_budget_tokens: 8192
+max_steps: 40
+max_tokens_per_turn: 2048
+enable_thinking: false
+temperature: 0.7
+top_p: 0.95
+concurrency: 8

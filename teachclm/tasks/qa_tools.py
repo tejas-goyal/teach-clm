@@ -49,8 +49,11 @@ def search_main(argv: list[str] | None = None) -> int:
     if not query:
         print('usage: search "<query>"', file=sys.stderr)
         return 2
+    key = os.environ.get("TEACHCLM_API_KEY")
+    if not key and os.environ.get("TEACHCLM_KEY_FILE"):
+        key = Path(os.environ["TEACHCLM_KEY_FILE"]).read_text().strip()
     try:
-        docs = search(query, os.environ["TEACHCLM_RETRIEVER_URL"], os.environ["TEACHCLM_API_KEY"])
+        docs = search(query, os.environ["TEACHCLM_RETRIEVER_URL"], key or "")
     except Exception as exc:  # the agent sees a short error, not a traceback
         print(f"search failed: {type(exc).__name__}", file=sys.stderr)
         return 1
@@ -87,7 +90,7 @@ def read_answers(path: str | Path) -> dict[int, str]:
         return {}
     try:
         raw = json.loads(p.read_text())
-    except (json.JSONDecodeError, OSError):
+    except (ValueError, OSError):  # JSONDecodeError and UnicodeDecodeError are ValueErrors
         return {}
     if not isinstance(raw, dict):
         return {}

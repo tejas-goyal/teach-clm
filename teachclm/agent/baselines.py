@@ -20,6 +20,7 @@ call the model through the raw completions API on a rendered prompt, not chat co
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from dataclasses import dataclass, field
@@ -107,7 +108,7 @@ def render_transcript(messages: list[Message]) -> str:
     return "\n\n".join(parts)
 
 
-def summarize(
+async def summarize(
     messages: list[Message],
     cap: int,
     count: CountFn,
@@ -130,7 +131,10 @@ def summarize(
         {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
         {"role": "user", "content": f"The agent's task:\n{task}\n\nTranscript to summarize:\n\n{render_transcript(_flat(old))}"},
     ]
-    text, prompt_tokens, completion_tokens = lm(request)
+    out = lm(request)
+    text, prompt_tokens, completion_tokens = (await out) if inspect.isawaitable(out) else out
+    if not text.strip():  # failed summary call: bill it, but never replace turns with nothing
+        return SummarizeResult(messages, False, prompt_tokens, completion_tokens)
     summary = {"role": "user", "content": SUMMARY_HEADER + text.strip()}
     return SummarizeResult(head + [summary] + _flat(recent), True, prompt_tokens, completion_tokens)
 
