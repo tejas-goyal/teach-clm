@@ -8,7 +8,17 @@
 - **Command:** `modal run --detach infra/train_arm_a.py --task mem1 --model Qwen/Qwen3.5-9B --gpu H100:4 --steps 30 --batch 4 --n-samples 8 --n-questions 4 --budget 8192 --run-name arm-a-9b-run1 --memory-gb 128 --gpu-mem-util 0.5 --ckpt-every 5 --success-threshold 0.5`
 - **Settings:** 9B, LoRA 32, group 8, 4 tasks × 8 samples per step, lr 1e-5, MEM1 N=4, 8K budget, thinking off.
 - **Checkpoints:** every 5 steps → volume `teachclm-ckpts:/arm-a/arm-a-9b-run1/{ckpt,export}` (LoRA in PEFT format under `lora_adapter/`).
-- **Actual pace:** 270–520 s per step (~6.5 min average), ~$20/h, so ~$2.2 per step. 30 steps ≈ 3.5 h ≈ $65–70; it should finish around 07:45.
+- **Incident (05:00–05:50):**
+  - **What happened:**
+    - The first launch (128 GB host RAM) was OOM-killed during step 8. Each sleeping vLLM engine backs up ~18 GB to CPU, on top of FSDP state.
+    - Modal restarted the container *from scratch* (`resume_mode=null`), and I caught it at its step 3.
+    - About 5 steps of compute lost, ~$11.
+  - **Fix (`d7416d9`):**
+    - Relaunched at 05:48 with `--memory-gb 384 --resume`. It resumed from the step-5 checkpoint (trainer, dataloader and policy state).
+    - The launcher now auto-resumes from the latest checkpoint if the container restarts.
+    - It logs `CONTAINER_MEM_GB` every 2 min. That reads ~190–205 GB including file cache, so 128 GB was too small.
+  - Relaunch log: `modal app logs` for the newest `teachclm-arm-a` app.
+- **Actual pace:** 270–520 s per step (~6.5 min average), ~$20/h, so ~$2.2 per step. 30 steps ≈ 3.5 h ≈ $65–70; after the restart it should finish around 08:45.
 - **Per-step reward:** 0.31, 0.34, 0.46, 0.26, 0.66, 0.37, … Only 4 tasks per step, so it's noisy; judge the trend from checkpoint evals, not these.
 - **Efficiency term live:** 1–22 edit-only rows per step get a nonzero a_eff bonus (it was 0 in the all-correct test).
 - **Spend (Modal billing, whole account, at 05:25):** $48.7 total.
