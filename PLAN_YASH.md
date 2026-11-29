@@ -1,0 +1,175 @@
+# Yash's part of teach-clm: infra + baselines + arm A + analysis
+
+## Context
+
+teach-clm trains Context Language Models (CLMs) to edit their own context, rewarded by an answer-aware teacher scoring each edit (arm T). We compare that against the paper's recipe (arm A). The team split puts Yash on:
+- infra: retriever throughput, eval fan-out, FLOPs;
+- the harness-side baselines (Truncate, Summarize, Mem1Loop);
+- arm A: the CLM recipe with SkyRL step-wise GRPO;
+- the analysis: plots, behavior tagging (M10).
+
+**State on Sat Nov 28.**
+- GitHub `main` still has only the two Nov 11 commits. There is no types stub (H0), no loop (H1) and no task (H2) yet.
+- Nothing is deployed in Yash's Modal account. The wiki index is downloaded and verified (21,015,324 passages).
+- The SkyRL container image hasn't been built yet.
+- **Hard deadline:** results by Monday morning. That means arm A launches Sunday morning and finishes Sunday night.
+
+**Design principle: never block on teammates.** Everything Yash builds is written so it can be tested before H0, H1 and H2 land:
+- baseline logic as pure functions over message lists;
+- the SkyRL generator tested first with a toy agent that rewrites its own history;
+- `run_eval` takes the episode function as an import path.
+
+Once a teammate's piece lands, wiring it in takes about an hour.
+
+## Progress log
+
+- **Sat Nov 28.**
+  - **Chunk 0 done:**
+    - retriever deployed (results correct);
+    - vLLM deployed, tool-call round trip PASS (cold start ~5 min);
+    - SkyRL smoke PASS on Yash's account (3 steps, finite loss, image cached).
+  - **Chunk 1 finding:** batching on CPU gave only 1.5 queries/s (p50 43 s at 64 in flight). The CPU flat search is compute-bound, so search moves to a GPU: fp16 vectors (32 GB) on an L40S, exact matmul + top-k. Needs a one-time `to_fp16`. vLLM options done (`TEACHCLM_VLLM_MAX`, `TEACHCLM_VLLM_LORA`, `TEACHCLM_VLLM_APP`; settings forwarded to the container via a Secret).
+  - **Chunk 2 done:** `metrics/flops.py` calls the paper's `compute_trajectory_flops` on exact `prompt_token_ids` (6 tests, including a hand-computed value).
+  - **Chunk 3 done:** `agent/baselines.py` (Truncate, Summarize, Mem1Loop with MEM1's verbatim prompt and pruning), 9 tests. Note: Mem1Loop must call the raw completions API (its `<think>` tags clash with Qwen's reasoning parser).
+  - **Chunk 4 in progress:** `rl/qwen_chat.py` done. The live test PASS: our prompt token count = the server's; our tool-call parse = vLLM's `qwen3_coder`.
+  - **Open question for the team:** CLM runs Qwen with thinking ON by default (`enable_thinking=True`). Decide on/off once, in `configs/base.yaml`, for evals and RL alike.
+
+## Research findings this plan relies on
+
+- **SkyRL @8adc1e5, step-wise mode:** each LM call is a standalone (prompt, response) sample, and the docs say prompt N+1 need not extend prompt N. So rewritten context is fine, but only through a custom generator, because the built-in gym generator owns its chat history.
+  - Generator interface: `GeneratorInterface.generate(GeneratorInput) -> GeneratorOutput`, with `trajectory_ids` and `is_last_step`.
+  - Plug it in with `BasePPOExp.get_generator` (`skyrl/train/entrypoints/main_base.py`).
+  - Template to copy: `examples/train_integrations/harbor/harbor_generator.py::build_step_wise_generator_output`.
+  - Inference: `inference_engine_client.generate(InferenceEngineInput(prompt_token_ids=..., sampling_params=...), model=resolve_policy_model_name(cfg))` returns `response_ids` and `response_logprobs`.
+  - Step-wise advantages are computed on last-step rows and broadcast to all steps. A per-step bonus needs a trainer subclass: override `convert_to_training_input` and `compute_advantages_and_returns`, following `examples/train/algorithms/dapo/main_dapo.py`.
+  - Keep `merge_stepwise_output=false`. Qwen3.5 needs `language_model_only=true` on trainer and engine, `remove_microbatch_padding=false`, and `enable_thinking=false`.
+- **CLM repo @4831982:**
+  - **FLOPs:** `clm_harness.flops_metrics.compute_trajectory_flops(traj, model_key="9b" | n_body=...)` on an ATIF-CTX `Trajectory`. It is exact if every agent step has `Metrics.prompt_token_ids`. There are no 2b or 4b constants, so pass `n_body` for those.
+  - **Arm A formula (`clm/clm_rl/README.md`):** `A[i,t] = r_i + w_eff * a_eff_i * m_i[t]`, where `a_eff_i = clip((mean_flops - flops_i)/mean_flops, -1, 1)` over the group's successful trajectories. It is 0 for failures and for groups with fewer than 2 successes. `m_i[t]` = 1 only on edit-only turns.
+  - Edit-only turn: `ctx_changed and return_code == 0 and task_output_empty` (`ctx_turn_is_free`).
+  - Use `w_eff = 0.25` explicitly. Their code defaults to 1.0.
+  - Penalties: 0.3 for no tool call, 0.2 for a format failure (failed trajectories only).
+  - Settings: lr 1e-6, KL 0.01, clip 0.2/0.28, group 32. They trained full weights on 64 H200s; we adapt the scale (below).
+  - The repo ships **no** Summarize, Truncate or Full baseline, so we write them.
+- **MEM1 (`MIT-MI/MEM1`):** one user prompt. The memory lives in `<think>`; actions are `<search>q</search>` or `<answer>a1; a2</answer>`; observations are `<information>`.
+  - Context kept each turn: the prompt, the last response and the newest `<information>`. Everything earlier is dropped.
+  - Stop strings `</search>`, `</answer>`; top-3 passages formatted as `Doc i(Title: t) text`; a `[HINT]You have n turns left.[/HINT]` line.
+  - The prompt template is in `Mem1/gen_data/data_process/qa_search_*_merge_multi.py::make_prefix`. Copy it verbatim.
+
+## Files (new unless noted)
+
+To avoid merge conflicts, Yash's code lives in its own files and plugs into Tejas's and Sahil's files with one-line registrations.
+
+| File | What |
+|---|---|
+| `infra/retriever.py` (edit) | Thread-safe reads with `os.pread`, no global lock, `max_containers` from an env var, plus a `load_test` entrypoint |
+| `infra/serve_vllm.py` (edit) | `max_containers` from env (`TEACHCLM_VLLM_MAX`), optional LoRA adapters from a volume (for checkpoint evals) |
+| `teachclm/metrics/flops.py` | Our per-call records → ATIF-CTX `Trajectory` (with `prompt_token_ids` from the Qwen3.5 tokenizer, so counts are exact) → `compute_trajectory_flops`; summary calls counted via `aux_*` |
+| `teachclm/agent/baselines.py` | Truncate, Summarize, Mem1Loop as pure functions + Policy wrappers after H0 (Full is Tejas's, part of H1) |
+| `teachclm/rl/qwen_chat.py` | Render messages + bash tool with the Qwen3.5 chat template; parse the `qwen3_coder` tool-call XML from generated text |
+| `teachclm/rl/engine_client.py` | LMClient that calls SkyRL's inference engine and returns token IDs + logprobs (**H3 → Tejas**) |
+| `teachclm/rl/stepwise.py` | `ClmStepwiseGenerator(GeneratorInterface)` + `ClmPPOExp(BasePPOExp)` + `ClmTrainer(RayPPOTrainer)` with the a_eff bonus |
+| `teachclm/rl/advantage.py` | `clm_recipe(...)` pure functions (reward with penalties, a_eff, success gate). Tejas adds T/O/H functions below it in the same file. |
+| `infra/run_eval.py` | Modal fan-out: grid YAML → shards → `run_episode` (import path) → trajectories JSONL on volume `teachclm-runs` |
+| `infra/train_arm_a.py` | Modal launcher for SkyRL with our generator on N×H100; seed/steps/GPUs as args |
+| `teachclm/metrics/behaviors.py` | Behavior tagger for edit diffs (separate from Sahil's `edits.py`) |
+| `configs/base.yaml`, `configs/m5_grid.yaml`, `configs/arm_a.yaml` | Shared base + run configs |
+| `analysis/plot_m5.py`, `analysis/plot_rl.py`, `analysis/plot_behaviors.py` | Poster plots |
+| `tests/test_flops.py`, `test_baselines.py`, `test_qwen_chat.py`, `test_advantage.py`, `test_stepwise_output.py`, `test_behaviors.py` | Unit tests |
+
+## Decisions in this plan (flag to the team; change if they object)
+
+1. **Arm A success** = all sub-questions correct (needed for the a_eff gate). Reward = fraction of sub-questions correct (EM), minus the CLM penalties. Log the a_eff-nonzero rate; if success is too rare, use reward ≥ 0.5 and say so.
+2. **Scale:** LoRA (rank 32) instead of full fine-tuning; group size 8 instead of 32. LR, KL, clip and lengths are fixed **jointly with Tejas** in `configs/base.yaml`, so A and T are matched.
+3. **No DAPO dynamic sampling:** groups with zero variance get zero advantage anyway, and the SkyRL notes say dynamic sampling can drop custom keys. Document this as a deviation.
+4. **Trainer backend:** FSDP + LoRA first (that's what the smoke test used). If 9B memory or step time is bad, switch to Megatron as in `examples/train/megatron/run_megatron_dapo_qwen3.5_9b.sh`.
+5. **Compute account:** cost = GPUs × hours × the hourly rate, and the Sunday-night deadline caps the hours. Rough range for 3 seeds is $300–700, decided by the 9B step-time run (Chunk 6). If it exceeds Yash's remaining credits, launch on Tejas's or Sahil's account (the code doesn't depend on the account).
+
+## Step-by-step checklist
+
+Each **chunk** is one unit to hand to Claude in auto mode. 🔒 = waits on a teammate.
+
+**Git rule:** no PRs. Every "Commit + push to main" means: `uv run pytest` passes, then `git pull --rebase`, then commit and push. Yash only touches his own files, plus one-line registrations in shared ones.
+
+### Chunk 0: Messages + deploys (now, ~30 min)
+- [x] Send the team status message (H0/H1/H2 ETAs)
+- [x] `uv run modal deploy infra/retriever.py` and `uv run modal run infra/retriever.py::check` → PASS
+- [x] `uv run modal deploy infra/serve_vllm.py` and `uv run modal run infra/serve_vllm.py` → PASS
+- [x] Start `uv run modal run --detach infra/skyrl_smoke.py` (builds the SkyRL image and confirms the baseline still trains)
+
+### Chunk 1: Retriever + vLLM scaling (~1.5 h)
+- [ ] `retriever.py`: replace the shared file handle + lock with `os.pread(fd, ...)`; keep FAISS batch search; `max_containers` from env; add a `load_test` entrypoint (64 concurrent queries, prints queries/s and p50/p95)
+- [x] `serve_vllm.py`: `max_containers` from env; optional `--enable-lora --lora-modules` from a volume path
+- [ ] Redeploy; check passes; load test shows ≥10× the serialized throughput
+- [ ] Commit + push to main
+
+### Chunk 2: FLOPs (~1 h)
+- [x] `metrics/flops.py`: `to_atif(calls, model_key) -> Trajectory` (cut a segment wherever a prompt doesn't extend the previous one); `episode_flops(...)`; summary calls via `aux_prefill_tokens` / `aux_gen_tokens`
+- [x] `tests/test_flops.py`: an append-only episode matches a hand-computed value; an edited episode cuts segments; the aux term adds correctly
+- [ ] Commit + push to main
+
+### Chunk 3: Baselines as pure functions (~2 h)
+- [x] `truncate(messages, cap, tokenizer)`: drop the oldest whole turns after the pinned system + task until under the cap
+- [x] `summarize(messages, cap, lm, ratio=0.9, keep_recent=2)`: past 0.9×cap, one LM call writes a factual summary of older turns (open questions, found answers, failed searches); returns new messages + aux token counts
+- [x] `mem1_prompt(questions)`: MEM1's prompt verbatim; `mem1_step(state, response, info)` keeps only the last response + newest `<information>`; parse `<search>` / `<answer>`; `[HINT]` lines; stop strings
+- [x] `tests/test_baselines.py`: truncate keeps pinned messages and gets under the cap; summarize triggers only past the threshold; MEM1 pruning keeps exactly the prompt, last response and newest info
+- [ ] Commit + push to main
+
+### Chunk 4: Arm A generator, tested with a toy agent (~3 h). This is the M8 rewritten-context test.
+- [x] `rl/qwen_chat.py`: render with the stock Qwen3.5 template + bash tool; parse `qwen3_coder` tool calls; test parsing against a real reply from our vLLM server
+- [ ] `rl/advantage.py`: `clm_reward(em_frac, no_tool_call, format_fail)`, `a_eff(flops, success)` with the success gate and clip; unit tests on hand-made groups (fewer than 2 successes → 0, clip bounds, failures → 0)
+- [ ] `rl/stepwise.py`: generator emitting one sample per LM call (`is_last_step`, `trajectory_ids`, reward on the last step, `step_bonus` on edit-only steps); `ClmTrainer` adds `w_eff * step_bonus` to advantages after `super()`; `ClmPPOExp.get_generator` / `get_trainer`
+- [ ] Toy agent: a 3-turn episode whose turn 2 **deletes turn 1 from its own history** (prompt 2 is not a prefix extension)
+- [ ] `infra/train_arm_a.py`: Modal launcher (SkyRL image + our package); run toy on Qwen3.5-0.8B for 3 steps
+- [ ] **Exit:** ≥2 optimizer steps, finite loss, more training sequences than trajectories, the bonus visible in logged advantages → the M8 rewritten-context risk is closed
+- [ ] Commit + push to main
+
+### Chunk 5 🔒 H0/H1 (types stub + loop): wire into the team's code (~2 h)
+- [ ] If no stub by 14:00, push one from `implementation_plan.md` (with Tejas's OK) and tell the team
+- [ ] Policy wrappers for Truncate / Summarize / Mem1Loop; register in `policies.py`
+- [ ] `rl/engine_client.py`: LMClient on SkyRL's engine (token IDs + logprobs, tool calls via `qwen_chat`) → **H3 to Tejas**
+- [ ] `infra/run_eval.py`: grid YAML → shards → `run_episode` → JSONL (trajectory, EM, FLOPs, edit records) on volume `teachclm-runs`; resumable; per-cell summary table
+- [ ] Smoke: 2 tasks × all policies on ContextBench or a toy task via `run_eval`
+- [ ] Swap the toy agent in `stepwise.py` for the real `run_episode` + `engine_client`
+
+### Chunk 6 🔒 H2 (task + N/cap): M5 grid + 2B + 9B sizing (~3 h hands-on, then runs overnight)
+- [ ] `configs/m5_grid.yaml`: Full, Truncate, Summarize, Mem1Loop, Clm zero-shot, Sahil's skills × N ∈ {2,4,8,16} × ~200 tasks; launch with `TEACHCLM_VLLM_MAX` raised
+- [ ] 2B: arm A on ~16 easy tasks → reward rises (overfit); hand-check token IDs vs logged prompt/response and the edit-turn mask on 3 samples
+- [ ] 9B: 3–5 steps to measure step time, memory, a_eff-nonzero rate → pick steps / GPUs per seed so arm A ends by Sun ~22:00 → **send numbers to the team** (Tejas sizes T/O/H the same way)
+
+### Chunk 7 🔒 H4 (starting prompt + teacher + oracle, Sun AM): launch arm A
+- [ ] `configs/arm_a.yaml` with the M6 starting prompt; launch 3 seeds (on the account chosen in decision 5); checkpoints every K steps to a volume
+- [ ] Watch the first 2 steps of each seed (loss finite, rewards non-degenerate), then leave it running
+
+### Chunk 8: While RL runs (Sun day)
+- [ ] `metrics/behaviors.py`: rule-based tags (drops observation / summarizes / notes ledger / prunes after checkpoint / rewrites plan) + `tests/test_behaviors.py`; hand-check 30 edits
+- [ ] `analysis/plot_m5.py`: accuracy vs FLOPs per N; check whether the paper's ordering (CLM ≥ Summarize at fewer FLOPs) appears
+- [ ] Checkpoint eval path: serve the first arm-A checkpoint (LoRA) → `run_eval` on held-out tasks → works end to end; share it with Tejas for T/O/H
+
+### Chunk 9: Results (Sun night → Mon morning)
+- [ ] Evaluate every arm-A checkpoint on full episodes
+- [ ] `analysis/plot_rl.py`: accuracy vs compute per arm, compute to reach A's final accuracy (with T/O/H results from Tejas)
+- [ ] Harmful-deletion rate over training (Sahil's oracle on checkpoint rollouts); behavior frequencies per policy and across checkpoints (M10)
+- [ ] Plots into the poster; notes for the write-up (baselines + results)
+
+## Verification
+
+- **Unit tests:** `uv run pytest tests/` (flops, baselines, qwen_chat, advantage, stepwise output shape, behaviors).
+- **Infra:** `retriever.py::check` + `load_test`; `serve_vllm.py` check; a `run_eval` smoke on 2 tasks writes JSONL with EM + FLOPs per episode.
+- **Arm A:** the toy run on 0.8B (rewritten context trains); 2B overfit on 16 tasks; the token-ID / mask hand check; 9B step-time run.
+- **End to end:** one arm-A checkpoint served with LoRA and scored by `run_eval` before Monday.
+
+## Risks and fallbacks
+
+- **H0/H1 late:** Chunks 1–4 need nothing from teammates. If there's no stub by 14:00, Yash pushes it.
+- **H2 late:** the M5 grid starts later and runs overnight; it doesn't block RL.
+- **9B FSDP+LoRA OOM or too slow:** use Megatron (SkyRL's Qwen3.5-9B example), then a shorter context or fewer steps. The plan's own fallback order (fewer steps → fewer seeds → 4B for RL) applies only if the 9B can't finish by Sunday night.
+- **Cost too high (worst case):** in order:
+  - fewer GPUs per seed (2 instead of 4) with fewer steps;
+  - ~100 tasks per M5 grid cell instead of 200;
+  - a shorter context cap;
+  - 2 seeds for arm A;
+  - Qwen3.5-4B for RL only.
+
+  Also set a Modal spending limit and a hard GPU-hour cap per seed in `train_arm_a.py`.
+- **Success too rare for a_eff:** the threshold fallback from decision 1, documented.

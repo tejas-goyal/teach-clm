@@ -3,6 +3,14 @@
     uv run modal deploy infra/serve_vllm.py      # persistent; scales to zero when idle
     uv run modal run infra/serve_vllm.py         # deploy-free check: one tool-call round trip
 
+Options, read at deploy time:
+    TEACHCLM_VLLM_MAX=4      more GPU containers for big eval grids (default 1)
+    TEACHCLM_VLLM_LORA=1     serve LoRA adapters too: checkpoints on the `teachclm-ckpts` volume
+                             (mounted at /ckpts) are loaded at runtime with
+                             POST /v1/load_lora_adapter {"lora_name": ..., "lora_path": "/ckpts/..."}
+                             and then requested by `model=<lora_name>`.
+    TEACHCLM_VLLM_APP=name   deploy under another app name, e.g. a LoRA server next to the base one
+
 Requests need `Authorization: Bearer $TEACHCLM_API_KEY` (Modal secret `teachclm-api-key`, local `.env`).
 The context window (65536) holds the paper's settings: 32768 budget + 8192 output on
 ContextBench, 28672 + 4096 on BrowseComp-Plus.
@@ -20,7 +28,19 @@ MAX_MODEL_LEN = 65536
 PORT = 8000
 MINUTES = 60
 
-app = modal.App("teachclm-vllm")
+MAX_CONTAINERS = int(os.environ.get("TEACHCLM_VLLM_MAX", "1"))
+LORA = os.environ.get("TEACHCLM_VLLM_LORA", "0") == "1"
+MAX_LORA_RANK = 32
+APP_NAME = os.environ.get("TEACHCLM_VLLM_APP", "teachclm-vllm")
+# The container imports this module again without our local env vars; forward them so the
+# module evaluates to the same settings remotely as it did at deploy time.
+settings = modal.Secret.from_dict({
+    "TEACHCLM_VLLM_MAX": str(MAX_CONTAINERS),
+    "TEACHCLM_VLLM_LORA": "1" if LORA else "0",
+    "TEACHCLM_VLLM_APP": APP_NAME,
+})
+
+app = modal.App(APP_NAME)
 
 image = (
     modal.Image.from_registry("nvidia/cuda:12.9.0-devel-ubuntu22.04", add_python="3.12")
@@ -31,16 +51,17 @@ image = (
 
 hf_cache = modal.Volume.from_name("teachclm-hf-cache", create_if_missing=True)
 vllm_cache = modal.Volume.from_name("teachclm-vllm-cache", create_if_missing=True)
+ckpts = modal.Volume.from_name("teachclm-ckpts", create_if_missing=True)
 
 
 @app.function(
     image=image,
     gpu=os.environ.get("TEACHCLM_GPU", "H100"),
-    max_containers=1,                 # one GPU at most; raise deliberately for big evals
+    max_containers=MAX_CONTAINERS,    # one GPU unless TEACHCLM_VLLM_MAX is raised for big evals
     scaledown_window=5 * MINUTES,     # idle GPU shuts down after 5 minutes
     timeout=60 * MINUTES,
-    volumes={"/root/.cache/huggingface": hf_cache, "/root/.cache/vllm": vllm_cache},
-    secrets=[modal.Secret.from_name("teachclm-api-key")],
+    volumes={"/root/.cache/huggingface": hf_cache, "/root/.cache/vllm": vllm_cache, "/ckpts": ckpts},
+    secrets=[modal.Secret.from_name("teachclm-api-key"), settings],
 )
 @modal.concurrent(max_inputs=64)
 @modal.web_server(port=PORT, startup_timeout=20 * MINUTES)
@@ -59,7 +80,11 @@ def serve():
         "--reasoning-parser", "qwen3",
         "--language-model-only",
     ]
-    subprocess.Popen(cmd)
+    env = dict(os.environ)
+    if LORA:
+        cmd += ["--enable-lora", "--max-lora-rank", str(MAX_LORA_RANK), "--max-loras", "4"]
+        env["VLLM_ALLOW_RUNTIME_LORA_UPDATING"] = "True"
+    subprocess.Popen(cmd, env=env)
 
 
 @app.local_entrypoint()
