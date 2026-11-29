@@ -36,13 +36,15 @@ vllm_cache = modal.Volume.from_name("teachclm-vllm-cache", create_if_missing=Tru
 @app.function(
     image=image,
     gpu=os.environ.get("TEACHCLM_GPU", "H100"),
-    max_containers=1,                 # one GPU at most; raise deliberately for big evals
+    # One GPU unless raised for a big eval: TEACHCLM_MAX_CONTAINERS=5 TEACHCLM_TARGET_INPUTS=24 modal deploy ...
+    max_containers=int(os.environ.get("TEACHCLM_MAX_CONTAINERS", "1")),
     scaledown_window=5 * MINUTES,     # idle GPU shuts down after 5 minutes
     timeout=60 * MINUTES,
     volumes={"/root/.cache/huggingface": hf_cache, "/root/.cache/vllm": vllm_cache},
     secrets=[modal.Secret.from_name("teachclm-api-key")],
 )
-@modal.concurrent(max_inputs=64)
+# A new container starts once the running ones each hold more than the target number of requests.
+@modal.concurrent(max_inputs=64, target_inputs=int(os.environ.get("TEACHCLM_TARGET_INPUTS", "64")))
 @modal.web_server(port=PORT, startup_timeout=20 * MINUTES)
 def serve():
     cmd = [
