@@ -8,7 +8,22 @@
 - **Command:** `modal run --detach infra/train_arm_a.py --task mem1 --model Qwen/Qwen3.5-9B --gpu H100:4 --steps 30 --batch 4 --n-samples 8 --n-questions 4 --budget 8192 --run-name arm-a-9b-run1 --memory-gb 128 --gpu-mem-util 0.5 --ckpt-every 5 --success-threshold 0.5`
 - **Settings:** 9B, LoRA 32, group 8, 4 tasks × 8 samples per step, lr 1e-5, MEM1 N=4, 8K budget, thinking off.
 - **Checkpoints:** every 5 steps → volume `teachclm-ckpts:/arm-a/arm-a-9b-run1/{ckpt,export}` (LoRA in PEFT format under `lora_adapter/`).
-- **Expected:** ~8–10 min/step, so ~30 steps ≈ 4.5–5 h ≈ $75–85 at ~$16/h. It should finish around 09:00–09:30.
+- **Actual pace:** 270–520 s per step (~6.5 min average), ~$20/h, so ~$2.2 per step. 30 steps ≈ 3.5 h ≈ $65–70; it should finish around 07:45.
+- **Per-step reward:** 0.31, 0.34, 0.46, 0.26, 0.66, 0.37, … Only 4 tasks per step, so it's noisy; judge the trend from checkpoint evals, not these.
+- **Efficiency term live:** 1–22 edit-only rows per step get a nonzero a_eff bonus (it was 0 in the all-correct test).
+- **Spend (Modal billing, whole account, at 05:25):** $48.7 total.
+
+  | Item | Cost |
+  |---|---|
+  | arm A (3-step test + first hour of this run) | $29.7 |
+  | vLLM for the grid | $9.4 |
+  | retriever | $5.9 |
+  | eval workers | $2.5 |
+  | LoRA test server | $0.9 |
+
+  - The M5 grid cost ~$12, not the $50 budgeted.
+  - Projected at the end of the run: ~$105, leaving ~$65 of the $170 → $15 retriever reserve for MEM1 arm T, ~$10 for checkpoint evals, ~$40 spare (~15 more arm A steps if wanted: `--resume --steps 45`).
+- **Checkpoint serving verified:** vLLM 0.33 loads the step-5 adapter (`export/global_step_5/policy`) next to the base model, and logprobs shift slightly vs. base, as expected. Recipe in `configs/eval_arm_a.yaml`.
 - **Deviation: success threshold 0.5 (not all-correct).** In the 3-step test with all-correct, `frac_a_eff_nonzero` was 0 at every step (success rate 0–3%), so CLM's efficiency term never fired and arm A reduced to plain GRPO. With "≥ 2 of 4 sub-questions correct" the a_eff gate gets groups with ≥ 2 successes. This is decision 1's planned fallback. **Arm T on MEM1 must use the same threshold** (it's a CLI flag: `--success-threshold 0.5`).
 - **Test run (3 steps, PASS):** finite losses; 666–881 training rows per step from 32 trajectories (step-wise works); 460–583 s per step; 21–28 LM calls per episode; ~4% edit-only steps; 0–3% format failures.
 
