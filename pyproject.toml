@@ -25,7 +25,10 @@ build-backend = "setuptools.build_meta"
 include = ["teachclm*"]
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = [
+    "matplotlib>=3.11.2",
+    "pytest>=8",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

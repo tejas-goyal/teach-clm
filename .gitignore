@@ -6,3 +6,4 @@ uv.lock.bak
 *.egg-info/
 __pycache__/
 *.pyc
+analysis/.runs/
