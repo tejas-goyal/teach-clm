@@ -100,7 +100,7 @@ linux = pytest.mark.skipif(sys.platform != "linux", reason="real bash sandboxes;
 
 @linux
 def test_snapshot_then_one_sampled_edit_is_scored():
-    from test_loop import EDIT, LONG, ScriptedLM, task
+    from test_loop import EDIT, LONG, TOK, ScriptedLM, task
 
     from teachclm.agent.loop import episode_settings, run_episode
     from teachclm.rl.edit_rollout import edit_sample
@@ -134,6 +134,14 @@ def test_snapshot_then_one_sampled_edit_is_scored():
         assert not res["is_edit"] and res["reward"] == 0.0 and res["action"] == act
     res = asyncio.run(edit_sample(snap, ScriptedLM([]), settings=settings, reward=reward))
     assert res["action"] == "no_tool_call" and res["reward"] == 0.0
+
+    # with the compact notice, the prompt ends with the harness's urgent nudge
+    lm = ScriptedLM([EDIT])
+    res = asyncio.run(edit_sample(snap, lm, settings=settings, reward=reward, compact_notice=True))
+    assert res.get("notice") and res["is_edit"]
+    assert "Compact your context THIS TURN" in TOK.decode(lm.prompts[0])
+    res = asyncio.run(edit_sample(snap, ScriptedLM([EDIT]), settings=settings, reward=reward))
+    assert not res.get("notice")
     assert "hello-marker hello-marker" in str(snap["messages"])
 
 

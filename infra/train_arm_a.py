@@ -198,6 +198,7 @@ def train(a: dict) -> dict:
            "TEACHCLM_EPISODE_CFG": json.dumps(a["episode_cfg"]),
            "TEACHCLM_SUCCESS_THRESHOLD": str(a["success_threshold"]),
            "TEACHCLM_EDIT_REWARD": a.get("edit_reward") or "formula",
+           "TEACHCLM_ARMT_COMPACT_NOTICE": "1" if a.get("compact_notice") else "0",
            "TEACHCLM_RETRIEVER_URL": a.get("retriever_url") or "",
            "TEACHCLM_SANDBOX_BASE": "/var/tmp/teachclm"}
     cmd = [PY, "-m", "teachclm.rl.stepwise_skyrl", *_overrides(a, data_dir)]
@@ -255,7 +256,8 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
          lora_rank: int = 32, w_eff: float = 0.25, success_threshold: float = 1.0, ckpt_every: int = -1,
          run_name: str = "toy-rewrite", seed: int = 0, gpu_mem_util: float = 0.5, memory_gb: int = 32,
          micro_train: int = 1, micro_fwd: int = 2, resume: bool = False, snapshots: str = "",
-         edit_reward: str = "formula", teacher_secret: str = "teachclm-teacher"):
+         edit_reward: str = "formula", teacher_secret: str = "teachclm-teacher", compact_notice: bool = False,
+         max_hours: float = 0.0):
     n_gpus = int(gpu.split(":")[1]) if ":" in gpu else 1
     mem1 = task in ("mem1", "mem1-edit")
     arm_t = task == "mem1-edit"
@@ -272,7 +274,7 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
         "resume": resume, "gpu_mem_util": gpu_mem_util, "micro_train": micro_train, "micro_fwd": micro_fwd,
         "rollout": ("teachclm.rl.edit_rollout:edit_rollout" if arm_t else
                     "teachclm.rl.mem1_rollout:clm_rollout" if mem1 else "teachclm.rl.toy:toy_rollout"),
-        "snapshots": snapshots, "edit_reward": edit_reward,
+        "snapshots": snapshots, "edit_reward": edit_reward, "compact_notice": compact_notice,
         "episode_cfg": episode_cfg,
         # lengths: the dataset prompt is just the task; a turn's prompt is the whole context (budget + template)
         "max_prompt": 2048 if mem1 else 512,
@@ -287,6 +289,11 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
         # the LLM teacher's endpoint and key (TEACHER_BASE_URL / TEACHER_API_KEY / TEACHER_MODEL); create once per
         # workspace: modal secret create teachclm-teacher TEACHER_BASE_URL=... TEACHER_API_KEY=... TEACHER_MODEL=...
         opts["secrets"] = [modal.Secret.from_name("teachclm-api-key"), modal.Secret.from_name(teacher_secret)]
+    if max_hours:
+        # hard spend cap: Modal kills the job after this wall time (checkpoints every --ckpt-every
+        # steps survive). Cost ~ hours x the GPUs' hourly rate (~$20/h for 4 x H100).
+        opts["timeout"] = int(max_hours * 3600)
+        print(f"wall-clock cap: {max_hours} h")
     fn = train.with_options(gpu=gpu, memory=memory_gb * 1024, cpu=16 if mem1 else 8, **opts)
     result = fn.remote(a)
     print("ARM_A_RESULT", json.dumps(result))

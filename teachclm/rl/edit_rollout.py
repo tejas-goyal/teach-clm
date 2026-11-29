@@ -59,7 +59,8 @@ def _cfg() -> dict:
     return json.loads(os.environ.get("TEACHCLM_EPISODE_CFG", "{}") or "{}")
 
 
-async def edit_sample(snap: dict, lm, *, settings: dict, reward: Callable | None = None) -> dict[str, Any]:
+async def edit_sample(snap: dict, lm, *, settings: dict, reward: Callable | None = None,
+                      compact_notice: bool | None = None) -> dict[str, Any]:
     """Rebuild a snapshot, sample one reply with `lm` (teachclm.agent.lm.LMClient), run and score it."""
     task = Mem1Task.from_dict(snap["task"])
     messages = copy.deepcopy(snap["messages"])
@@ -78,6 +79,15 @@ async def edit_sample(snap: dict, lm, *, settings: dict, reward: Callable | None
     try:
         await ctx.setup_dirs(sb)
         enable_thinking = settings["enable_thinking"]
+        if compact_notice is None:
+            compact_notice = os.environ.get("TEACHCLM_ARMT_COMPACT_NOTICE", "0") == "1"
+        last = str(messages[-1].get("content") or "") if messages else ""
+        if compact_notice and not last.startswith("CONTEXT BUDGET NUDGE (URGENT)"):
+            # the harness's own urgent nudge (BudgetController.persistent_nudge_message), so the
+            # sampled reply is an edit attempt and the reward grades how it edits
+            tc = pol.budget.count(messages)
+            messages.append({"role": "user", "content": pol.budget.persistent_nudge_message(tc, ratio=0.8)})
+            out["notice"] = True
         prompt_ids = encode_prompt(messages, tools=[BASH_TOOL], tokenizer=lm.tokenizer, enable_thinking=enable_thinking)
         out["prompt_ids"] = list(prompt_ids)
         gen = await lm.generate(prompt_ids, max_tokens=settings["max_tokens_per_turn"])
