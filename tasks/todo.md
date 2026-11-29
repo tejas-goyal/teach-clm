@@ -100,7 +100,26 @@ for Docker and the model rebuilt 636/636 contexts identically, with identical gr
 - [x] Committed to branch `agent-loop` off local main (7d3b42f) and pushed for the co-author: 5e3f3eb
       (extractor and viewer), 2327359 (agent loop). origin/main was not fetched or merged, as instructed
       2026-11-29; main will need a merge with the co-author's work later.
-- [ ] Backtest level 5 (after the push): live runs with the served model, ours vs Harbor
+- [x] Backtest level 5 (2026-11-29, lab workspace, one H100): live runs with the served model, ours vs Harbor.
+      Four tasks (kv-store R1000, log-triage L1600, needle K4-C24, sudoku t30, all seed 42), three runs per
+      side at the paper's settings plus one pair at temperature 0. 32 episodes, none failed. Folders:
+      runs/m3/{harbor,ours,harbor-t0,ours-t0}; `uv run python -m teachclm.metrics.compare runs/m3/harbor runs/m3/ours`.
+      - Reward at the paper's settings: kv-store, needle and sudoku 1.00 on both sides in every run.
+        Log-triage varies run to run on both sides: Harbor 0.00 / 0.25 / 0.75, ours 0.00 / 0.58 / 1.00.
+      - Temperature 0: reward 1.00 on all four tasks on both sides.
+      - LM calls, edits, compression and budget at the edit overlap on every task. A run where the model
+        misses one edit (one fewer edit, then larger contexts and about 60% more tokens sent) occurs on both
+        sides: ours needle r2 and kv-store r2, Harbor's temperature-0 kv-store, and the Nov 10 Harbor needle run.
+      - The first request is byte-identical between Harbor and ours on all four tasks.
+      - The temperature-0 pairs do not stay in step: with tool-call IDs ignored, log-triage matches for 16
+        model calls and the other three diverge at the first reply. The first difference is always in the
+        model's reasoning text, never in a command's output. Cause: the server is not deterministic at
+        temperature 0. The same request sent four times gave two different replies (kv-store first context).
+      - Conclusion: no systematic gap is visible. With three or four runs per side this cannot rule out a
+        small one; log-triage in particular would need many more runs to compare rewards.
+      - Bug to fix (code change, left for the morning): compare.py's `--lockstep` compares messages exactly,
+        but the server gives every tool call a random ID, so it reports 1 for every pair. The numbers above
+        were computed with IDs ignored.
 Changes from the approved plan, and why:
 - The sandbox is a Modal Sandbox per episode, not a subprocess in the harness's own container. In one
   container the model's commands could read the harness's logs (its own deleted context) and any gold
@@ -117,6 +136,84 @@ Found on the way:
 - The project folder was renamed after M2, which left stale interpreter paths in .venv/bin (harbor, modal).
   Fixed with `uv sync --reinstall`. scripts/repro_contextbench.sh would have failed before this.
 Out of scope: QA task (M4), token IDs from the model (M8), baseline loops (M5).
+
+## Overnight 2026-11-29 (user asleep; instructions: lab workspace `teel-lab-ace-ai`, at most 10 GPUs, no
+## repo code changes, no decisions on the teacher training loop)
+- [x] Stopped the runs on the personal workspace (tejasgoy); everything since runs with MODAL_PROFILE=teel-lab-ace-ai.
+      The default Modal profile on this machine is unchanged (still tejasgoy).
+- [x] Lab workspace: secret `teachclm-api-key` created (same key as .env); `teachclm-vllm` deployed and serving
+      (https://teel-lab-ace-ai--teachclm-vllm-serve.us-east.modal.run); `teachclm-sandbox` app created by the runner.
+- [x] Lab workspace: Wikipedia index and corpus downloaded to volume `teachclm-wiki18` (21,015,324 passages,
+      corpus lines match index rows); `teachclm-retriever` deployed. Its check returns the right passages but
+      fails the latency bar: warm queries took 1.36-2.76 s against the 1 s target (0.76-1.02 s on the personal
+      workspace on Nov 10).
+- [x] Lab workspace: SkyRL smoke test (infra/skyrl_smoke.py, Qwen3.5-0.8B, one L40S): PASS. Three steps,
+      16 trajectories per step split into 43-46 training sequences, losses 0.137 / 0.075 / 0.084, 599 s.
+- [x] SkyRL smoke test on Qwen3.5-2B (same script, `--model Qwen/Qwen3.5-2B --steps 3`): PASS. 16 trajectories
+      per step split into 44-48 sequences, losses -0.002 / 0.019 / 0.051, 515 s.
+- [x] SkyRL smoke test on Qwen3.5-9B (same script, `--model Qwen/Qwen3.5-9B --steps 3`): FAIL as configured.
+      The rollout engine inside the trainer does not start: with half of a 48 GB L40S, only 1.02 GiB is left
+      for the KV cache after the weights load, and the engine tries to reserve for the model's full
+      262,144-token window (8.1 GiB). vLLM estimates 30,096 tokens would fit. So the 9B needs a config
+      change before RL: a larger GPU, a cap on the engine's maximum length, or a larger memory share.
+      Not changed overnight (it is a change to infra/skyrl_smoke.py).
+- [x] Backtest levels 2-4 re-run in the lab workspace (`MODAL_PROFILE=teel-lab-ace-ai TEACHCLM_MODAL=1 uv run pytest
+      tests/test_sandbox.py tests/test_replay_modal.py`): 3 passed in 4 min 16 s, same result as on the personal
+      workspace (626 commands, 337 previewed edits, 2 listings handed back, 0 problems).
+- [x] ContextBench sweep through our runner, seeds 42 and 43: the paper's 29 main-figure levels, 58 episodes
+      into runs/m3/sweep, all graded, none failed. The paper's own figure is for GPT-5.4, so there is no
+      published 9B number to match; this is the 9B's curve on the paper's levels.
+      Reward (seed 42 / seed 43), levels in order of pressure:
+        kv-store    R130 1.00/1.00, R260 0.96/1.00, R520 1.00/1.00, R1000 1.00/1.00, R2000 0.04/1.00,
+                    R4000 0.00/1.00, R8000 1.00/0.00, R16000 0.00/0.00
+        log-triage  L160 1.00/1.00, L320 0.88/0.71, L640 0.58/0.67, L1600 0.62/0.79, L3200 0.54/0.00,
+                    L12800 0.00/0.00
+        needle      K4-C4 1.00/1.00, K4-C8 1.00/1.00, K4-C24 1.00/0.96, K8-C48 0.35/0.52, K8-C60 1.00/0.98,
+                    K4-C96 0.70/0.97, K2-C192 0.24/0.02, K2-C224 0.74/0.46
+        sudoku      t4 1.00/0.25, t8 1.00/0.25, t15 1.00/1.00, t30 1.00/1.00, t60 1.00/1.00, t100 1.00/1.00,
+                    t150 0.08/0.01
+      How episodes ended: 32 received every operation, 7 submitted, 19 hit the budget wall. The budget wall
+      accounts for nearly every low score at pressure above 2.
+- [x] Retriever latency re-checked twice in the lab workspace after it had been up: 1.40-1.56 s warm, steady.
+      Still above the 1 s target. Not changed overnight.
+- [x] ContextBench sweep, seeds 44 and 45: 58 more episodes, all graded, none failed (116 so far).
+      Mean reward over seeds 42-45, and how many of the four runs hit the budget wall:
+        kv-store    R130 0.99 (0), R260 0.99 (0), R520 1.00 (0), R1000 0.99 (0), R2000 0.75 (1), R4000 0.50 (2),
+                    R8000 0.49 (3), R16000 0.00 (4)
+        log-triage  L160 1.00 (0), L320 0.69 (0), L640 0.52 (1), L1600 0.54 (1), L3200 0.25 (2), L12800 0.00 (4)
+        needle      K4-C4 1.00 (0), K4-C8 1.00 (0), K4-C24 0.80 (1), K8-C48 0.71 (2), K8-C60 0.88 (1),
+                    K4-C96 0.69 (3), K2-C192 0.38 (4), K2-C224 0.66 (4)
+        sudoku      t4 0.81 (1), t8 0.53 (2), t15 0.83 (0), t30 1.00 (0), t60 1.00 (0), t100 0.51 (2), t150 0.52 (2)
+      Of the 116 episodes, 63 received every operation, 13 submitted, 40 hit the budget wall.
+- [x] Edit extractor over every live run: all 148 runs (32 from level 5, 116 from the sweep) match the harness's
+      own counters and receipts. The sweep's first 116 runs hold 4,868 applied edits, 291 file touches with no
+      change, 1 rejected edit (the first in real data) and 0 harness rewrites.
+- [x] Viewer pages written for runs/m3/{ours,harbor,ours-t0,harbor-t0} (edits.html in each folder).
+- [x] ContextBench sweep, seeds 46-49: 116 more episodes, all graded, none failed. The paper's whole grid is now
+      run with the 9B through our runner: 29 main-figure levels x 8 seeds = 232 episodes in runs/m3/sweep.
+      Mean reward over the eight seeds (min-max), and runs that hit the budget wall:
+        kv-store    R130 0.99 (0.96-1.00) 0/8, R260 0.99 (0.96-1.00) 0/8, R520 1.00 0/8, R1000 0.99 (0.96-1.00) 0/8,
+                    R2000 0.88 (0.04-1.00) 1/8, R4000 0.49 (0.00-1.00) 5/8, R8000 0.70 (0.00-1.00) 4/8,
+                    R16000 0.12 (0.00-0.96) 7/8
+        log-triage  L160 0.99 (0.96-1.00) 0/8, L320 0.78 (0.50-1.00) 0/8, L640 0.73 (0.21-1.00) 1/8,
+                    L1600 0.51 (0.00-0.83) 2/8, L3200 0.35 (0.00-0.71) 3/8, L12800 0.14 (0.00-0.58) 6/8
+        needle      K4-C4 1.00 0/8, K4-C8 0.92 (0.38-1.00) 0/8, K4-C24 0.90 (0.25-1.00) 1/8, K8-C48 0.70 (0.35-1.00) 5/8,
+                    K8-C60 0.90 (0.53-1.00) 2/8, K4-C96 0.68 (0.08-1.00) 5/8, K2-C192 0.56 (0.02-0.91) 8/8,
+                    K2-C224 0.56 (0.14-0.78) 8/8
+        sudoku      t4 0.91 (0.25-1.00) 1/8, t8 0.62 (0.12-1.00) 3/8, t15 0.79 (0.00-1.00) 0/8, t30 0.90 (0.23-1.00) 1/8,
+                    t60 0.67 (0.00-1.00) 1/8, t100 0.51 (0.01-1.00) 4/8, t150 0.76 (0.01-1.00) 2/8
+      Of the 232 episodes, 127 received every operation, 35 submitted, 70 hit the budget wall.
+      Extractor over all 232: every run matches the harness's counters and receipts; 10,562 applied edits,
+      754 file touches with no change, 1 rejected edit, 0 harness rewrites.
+      No viewer page for the whole sweep (it would be well over 100 MB); point the viewer at one run folder.
+- [x] End of the overnight run: Docker (Colima) stopped again; the Modal apps in the lab workspace are left
+      deployed and scale to zero when idle (teachclm-vllm, teachclm-retriever, teachclm-sandbox).
+Left for the user (not done overnight, by instruction or because it needs a code change):
+- Any design of the teacher training loop.
+- compare.py `--lockstep` fix (ignore tool-call IDs).
+- 9B in the SkyRL smoke config (needs a larger GPU, a length cap or a larger memory share).
+- Retriever latency in the lab workspace (1.4-1.6 s warm vs the 1 s target).
+- Merging origin/main (co-author's changes) with this branch.
 
 ## Later
 - [ ] Still needed from user: Modal budget, course deadline, include hybrid arm (H) or not
