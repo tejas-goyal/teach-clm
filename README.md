@@ -6,7 +6,7 @@ Course research project (CMU 11-768) building on [Context Language Models](https
 
 CLM's RL rewards every context edit with the final outcome of the episode, so each training sample costs a full rollout. We train edits on a **teacher's per-edit reward** instead: a teacher that knows the gold answer and the steps to reach it scores an edit as soon as it is made, and the rollout stops there. The target is the same accuracy as CLM's recipe for less compute.
 
-Details: [`docs/proposal_v2.md`](docs/proposal_v2.md) (what and why), [`docs/implementation_plan.md`](docs/implementation_plan.md) (how, milestones M0–M10).
+Details: [`docs/proposal_v2.md`](docs/proposal_v2.md) (what and why), [`docs/implementation_plan.md`](docs/implementation_plan.md) (how, milestones M0–M10), [`docs/teacher.md`](docs/teacher.md) (how the teacher scores a reply, how to add a dataset, what the GRPO loop needs).
 
 ## Layout
 
@@ -15,15 +15,28 @@ docs/       proposal, implementation plan, literature survey, mentor notes
 infra/      Modal apps
   serve_vllm.py    Qwen3.5-9B behind an OpenAI-compatible vLLM server
   retriever.py     Wikipedia-2018 e5 + FAISS retriever (the MEM1 / Search-R1 setup)
+  bcp_retriever.py BrowseComp-Plus search service: Qwen3-Embedding-8B over the benchmark's prebuilt index
+  serve_judge.py   Qwen3.6-27B, the judge for the paper's zero-shot BrowseComp-Plus numbers
+  bcp_run.py       BrowseComp-Plus episodes run inside Modal, with judging and a report
+  teacher_check.py jobs over saved runs for the teacher: coverage, real edits, group points
+  skyrl_engine_check.py  SkyRL's inference engine against our served model (prompts, replies, task success)
   skyrl_smoke.py   SkyRL step-wise GRPO + LoRA smoke test
 scripts/
   repro_contextbench.sh        the paper's CLM agent on ContextBench via Harbor and Docker
   record_harbor_battery.py     records how Harbor's Docker container answers a set of probe commands
-teachclm/   the package (the QA task, reward and RL are still to come)
+  teacher_validate.py          does the teacher grade right: hand-built cases, real edits, mutations
+  teacher_pilot.py             the group setup without training: 8 sampled replies per real context, all scored
+teachclm/   the package (the MEM1 task and the RL loop are still to come)
   agent/sandbox.py     the container an episode's commands run in (a Modal Sandbox, no Docker)
   agent/episode.py     the paper's agent loop outside Harbor: run_episode, preview_edit
   agent/replay.py      a recorded run as scripted model replies and command outputs
   tasks/contextbench.py   ContextBench tasks through our runner
+  tasks/browsecomp.py     BrowseComp-Plus through our runner: the paper's two 9B setups, judge, report
+  tasks/bcp_tool.py       the `bcp_search` / `bcp_get_document` commands installed in the sandbox
+  tasks/bcp_split.json    the 200 held-out BrowseComp-Plus questions; the other 630 are for training
+  teacher/score.py     the teacher's score for a reply: space x retention x faithfulness
+  teacher/needs.py     literal check that an answer or a document id is still in a text
+  teacher/bcp.py       what a BrowseComp-Plus question needs; the model for a new dataset's adapter
   metrics/edits.py     one record per context edit, extracted from a saved run
   metrics/view.py      those edits as one HTML page: reasoning, command, harness reply, before/after diff
   metrics/compare.py   two sets of runs of the same tasks, side by side
@@ -31,7 +44,7 @@ tests/      pytest; tests that need runs/m2 or Modal are skipped when those are 
 tasks/      todo.md (current state), lessons.md
 ```
 
-Not committed: `.env` (API key), `third_party/ContextBench` (checkout at `fb533c1`), `runs/` (outputs).
+Not committed: `.env` (API keys), `third_party/ContextBench` (checkout at `fb533c1`), `third_party/BrowseComp-Plus` (checkout at `0469490`, plus the decrypted questions), `runs/` (outputs).
 
 ## Setup
 

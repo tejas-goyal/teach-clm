@@ -218,3 +218,153 @@ Left for the user (not done overnight, by instruction or because it needs a code
 ## Later
 - [ ] Still needed from user: Modal budget, course deadline, include hybrid arm (H) or not
 - [ ] M3 loop+parity → M4 task+gates → M5 baselines → M6 prompt evolution → M7 edits/oracle audit/teacher → M8 RL plumbing → M9 RL arms → M10 behaviors
+
+## Parity on BrowseComp-Plus before RL (approved 2026-11-29)
+Paper facts (from the PDF, Appendix E): all 830 questions; search = top 10 snippets of 512 tokens,
+document reader capped at 8,192 tokens; temperature 0.7, top-p 0.95, thinking on, 4,096 generated
+tokens, six rollback retries.
+- Figure 17 setup: 100 turns, 23,560-token budget, judge "Qwen3.5-27B" (read as Qwen3.6-27B) at
+  temperature 0 with the BrowseComp-Plus grading template. Target: CLM 39.9% (summary 37.7%).
+- Table 2 setup (before RL): 80 turns, 28K budget with a 2,048 reserve, judge GPT-5.4-nano with the
+  DeepSearchQA rubric, SGLang. Target: CLM 28.8% at 1.52 PFLOPs/question (summary 34.7% at 4.01).
+- Not in the paper or repo: the retriever, the task brief, why the two setups differ by 11 points.
+  Asked the authors: facebookresearch/context-language-models issue #16.
+User decisions: default to Qwen3-Embedding-8B now (no waiting on the authors); run both setups;
+skip the summary baseline.
+- [x] 1. PFLOPs with the model's own tokenizer: 1.31x the tiktoken count on 40 sweep episodes, so the
+         overnight sweep is about 1,180 PFLOPs, not 900.
+- [x] 2. infra/bcp_retriever.py deployed (teachclm-bcp-retriever, one L40S). Our encoder reproduces the
+         stored document vectors (cosine min 0.99997 on 24 documents). Evidence qrels: nDCG@10 20.8,
+         recall@5 14.9, @100 48.6, @1000 77.4.
+- [x] 3. teachclm/tasks/browsecomp.py + bcp_tool.py; 7 unit tests. First brief made the model call
+         `bcp_search` as a tool (rejected by the harness); reworded, 24/24 first calls then used bash.
+- [x] 4. Both full runs, 830 questions each, inside Modal (infra/bcp_run.py; a first launch from the
+         laptop at 128 parallel died on connection errors and was discarded). No episode used the
+         network outside the two commands.
+- [x] 5. Judges: Qwen3.6-27B on an H200 (it runs out of memory on an 80 GB H100), BrowseComp-Plus
+         template; GPT-5.4-nano with the DeepSearchQA rubric (from that benchmark's report), run
+         locally so the OpenAI key stays on this machine.
+- [x] 6. Trainer-engine check (infra/skyrl_engine_check.py, uncommitted): PASS. Prompt token ids
+         identical 20/20, reply structure identical 20/20. kv-store R1000 at 100 episodes per side:
+         mean reward 0.907 (SkyRL engine, vLLM 0.30.0, L40S) vs 0.912 (our server, vLLM 0.33.0, H100);
+         episodes below 0.9: 12 vs 9 (p = 0.65). The 5/32 vs 1/32 seen earlier was chance.
+         Side finding: about one kv-store R1000 episode in ten fails on either engine, so the
+         overnight sweep's 8-seed means (0.995 at this level) are noisier than they look.
+         For the rollout generator: SkyRL's stock generator sends no tool schema and has thinking
+         off; ours must send both, carry earlier reasoning_content, and parse the tool call itself.
+
+RESULT (2026-11-29): parity not reached.
+| setup    | paper | ours, Qwen 27B judge | ours, GPT-5.4-nano | answered | budget wall | edits/episode | PFLOPs/q (paper) |
+| table2   | 28.8% | 14.46% +- 2.39       | 14.58% +- 2.40     | 127      | 697 (84%)   | 1.0           | 2.79 (1.52)      |
+| figure17 | 39.9% |  9.04% +- 1.95       |  9.28% +- 1.97     |  81      | 761 (92%)   | 0.5           | 2.03 (n/a)       |
+- When the model answers it is right (121 of 127, 77 of 81). The gap is episodes that never answer:
+  74% never attempt an edit, and one search adds ~5,000 tokens, a fifth of the budget.
+- Next command after a budget reminder is an edit: 0.1% (25%), 3.6% (50%), 12.4% (75%), 37.1%
+  (persistent reminder near the limit); table2 setup.
+- Likely cause: our brief has no context-management advice; the paper's brief is not released (issue #16).
+- Not identified: why the first pass gave up on ~170 questions (they ran fine on restart).
+User decisions (2026-11-29): do not chase the paper number; train on a 630/200 split of
+BrowseComp-Plus (teachclm/tasks/bcp_split.json, seed 0). Baseline on the held-out 200: 13.5%
+(table2), 8.5% (figure17), GPT-5.4-nano judge.
+- [ ] Teacher design: decisions 2-4 (where groups form, how a non-edit is scored, what follows a
+      group) are with the user. Nothing built.
+- [ ] Not committed: everything from 2026-11-29 after e8d7e2a.
+Custom parts (ours, so parity risks): the task brief, the tool output format, the retriever choice.
+
+## Teacher scorer (plan approved 2026-11-29; user decisions recorded here)
+Design decisions (user): groups form at the 75% and near-limit reminders; a reply that is not an
+edit scores as "freed nothing"; the rollout stops after the group and the pool of contexts is
+refreshed with the current model. Score = space x retention x faithfulness (multiplied); half
+credit when only a document id survives; a reply that submits the answer scores 1 if correct, 0 if
+wrong; coverage check first. Backups only if this fails: imitate the best of 8, teacher-written
+edits, forced-edit groups.
+- [x] 1. teachclm/teacher/needs.py + bcp.py (literal matcher, 8 unit tests) and the coverage check
+         (infra/teacher_check.py::coverage; a first run hung on a slow pattern in the document-id
+         matcher, fixed with a test). By the literal matcher, share of contexts at a reminder point
+         that hold something the task needs (the answer in words, or an evidence document id):
+         table2 62.5% at the near-limit reminder (1,957 contexts, 471 episodes; answer in words
+         40.7%) and 51.5% at the 75% reminder (3,270 contexts, 718 episodes; answer in words 25.1%);
+         figure17 55.9% and 50.4%. Of 879 applied edits in table2, 310 had the answer in words
+         before: 235 kept it, 38 kept only a gold document id, 37 lost it. The gold answer is
+         found by its words in one of its gold documents for 765 of 830 questions.
+- [x] 2. teachclm/teacher/score.py. User decision: the teacher is Claude (Sonnet 5.5, Opus 5.5 if
+         needed), three separate calls, one per quality; the literal matcher is a cross-check.
+         Needed facts are listed once per context and reused for every reply from it.
+- [~] 3. scripts/teacher_validate.py on Sonnet 5.5 (results in runs/teacher/):
+         hand-built cases 12/12; 120 real edits (table2, last applied edit per episode);
+         30 mutation families; repeat on 20.
+         v1 prompts: 62/120 score 0, faithfulness failed 43, retention over-strict on compound facts.
+         v2 prompts (atomic facts, claim-level retention, material misstatements only): 57/120
+         score 0, mean 0.41, faithfulness failed 40; space = arithmetic in 120/120; retention agrees
+         with the literal matcher on 46 of 51 kept answers; episode correct 43/52 when the edit
+         kept the answer vs 7/16 when it dropped it (p = 0.004); mutations: where the original
+         scores above 0 (20/30) it beats wipe, no-op, answer-removed 20/20 and invented year 9/9;
+         invented year caught 15/15; the other 10 originals are 0 on faithfulness.
+         Repeat (v1): space and faithfulness identical 20/20, retention identical 10/20, mean
+         absolute difference in score 0.054.
+         Not done: the 40 hand-read labels; Opus comparison.
+         OPEN (user): faithfulness as a hard gate zeroes a third of real edits, as often in
+         correct episodes as in others; a model decline currently counts as 0.
+         Cost so far about $58 on the Anthropic key, about $0.19 per scored edit.
+- [x] 4. Live pilot (scripts/teacher_pilot.py, runs/teacher/pilot_table2.json): 40 contexts from
+         training questions (the first 75% reminder and the first near-limit reminder of an
+         episode, 20 each), 8 sampled replies each, edits really run on a copy in a sandbox.
+         320 replies: 256 searches, 17 reads, 25 applied edits, 6 edit commands that changed
+         nothing, 15 other, 1 answer (correct, scored 1). Groups whose replies get different
+         scores: 6/20 near-limit, 2/20 at 75% (my earlier estimate of 7 and 4 in 10 was wrong: it
+         used the edit rate after repeated reminders). Applied edits: 16/25 above 0, mean 0.57.
+         Where needed facts were in the context the teacher separates edits in the same group by
+         retention (0.85 vs 0.35, 0.75 vs 0.85, 0.78 vs 0.89). 15/25 edits were made with no needed
+         fact in the context: there the score is space x faithfulness only, and a wipe that keeps
+         no record of the searches scores 1.0.
+         OPEN (user): (a) low signal density with groups of 8 at first reminders; (b) no
+         protection for the agent's own trail (queries tried, documents opened); (c) the
+         faithfulness gate; (d) drop the space call; (e) teacher cost for a full run.
+Open question from the user: one teacher instance per quality (space, retention, faithfulness)?
+  Answered: three separate calls, same model.
+
+### Scorer v3 and the headroom pilot (user decisions 2026-11-29: "go with your recommendations, comfortable at 2, run the pilot, use smarter rule")
+Decisions (user):
+1. A group point is any call where less than one typical observation still fits (not "at a
+   reminder"). The pool is balanced: half the contexts hold something the teacher knows is needed.
+2. The agent's trail is protected by a mechanical check in the dataset adapter: the share of
+   earlier search queries and opened document ids still listed after the edit, weighted below the
+   answer.
+3. Faithfulness fails only when a needed fact is misstated or the notes present as settled an
+   answer the context did not contain. Other misstatements are logged without penalty.
+4. Space is computed, not asked of the model. "Comfortable" is room for 2 observations.
+Plan:
+- [x] a. score.py: space computed (COMFORTABLE = 2); the retention call also reports "misstated"
+         facts and the answer the notes present as settled; a follow-up call with the context
+         before only when that answer is not found there by its words; the old broad faithfulness
+         prompt is an optional audit that does not touch the score; a model decline gives
+         "no verdict"; no model call when space is 0.
+- [x] b. bcp.py: `trail` (queries and opened document ids; TRAIL_WEIGHT = 0.5, my choice, the
+         stored parts let it be changed without new calls). On the 183 real edits: mean share 0.80.
+- [x] c. Tests 74 passed. teacher_validate.py on Sonnet 5.5:
+         cases 17/17 (two prompt fixes on the way: leaving a detail out is not "misstated"; the
+         grader gives its reason before the status).
+         120 real edits: 22 score 0 (was 57), mean 0.63 (was 0.41); 16 zero on space, 5 on
+         faithfulness (4 misstated needed fact, 1 settled answer not in the context; the broad
+         audit would have failed 37); 34 notes present a settled answer; retention mean 0.79;
+         episode correct 40/46 when the edit kept the answer vs 6/14 when it dropped it.
+         Mutations, 74 families (71 with the original above 0): the original beats wipe 71/71,
+         no-op 71/71, answer line removed 68/71, search record removed 52/58, a year changed
+         outside the answer 38/42.
+- [x] d. infra/teacher_check.py::contexts (headroom rule) and ::rooms. In the 630 training
+         episodes of table2: 5,507 of 12,531 requests are sent with under one observation of
+         room, in 615 episodes. They hold 839 of the 922 edit commands (15.2% of replies; 0.7%
+         where two or more observations fit). 3,261 of those 5,507 replies were rolled back.
+         By state, under one observation: near-limit reminder 1,508 requests, 39% edit commands;
+         75% reminder 2,454, 7%, and 82% of replies rolled back; after a tool result 979, 2%.
+- [x] e. Pilot, runs/teacher/pilot_table2_headroom.json: 40 points (one at random per episode,
+         20 holding something needed, 20 not), 320 replies: 269 searches, 31 reads, 12 applied
+         edits (mean 0.84, none at 0), 4 edit commands that changed nothing, 2 answers (both
+         right), 2 other. Groups whose replies get different scores: 5/40 (3/20 with something
+         needed, 2/20 without); by state: near-limit reminder 3/8, 75% reminder 1/24, after a
+         tool result 0/5, other 1/3. Two groups have two different scores above 0.
+         The placement rule did not raise the share of groups with signal (8/40 in the first
+         pilot). Both pilots together: near-limit reminder states 9/28, 75% reminder 3/44.
+OPEN (user): how to get enough groups with signal (sample many and drop the equal ones; bigger
+groups; weight the pool to near-limit states; forced-edit groups). TRAIL_WEIGHT.
+Anthropic spend for this round about $28 (the mutation run was 74 families, not 30: about $23).
