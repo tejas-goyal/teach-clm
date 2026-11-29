@@ -27,7 +27,27 @@ Score = fraction of sub-questions correct (EM), with 95% bootstrap CI; TF = infe
   - So zero-shot CLM is **not yet better** than a summarizer. That's the gap RL (arms A and T) should open. For the poster: "trained CLM vs these four" is the headline comparison.
   - CLM edits in 53–55% of episodes at N ≥ 4 (2.3–2.7 edits per episode). At N = 8, 44% of CLM episodes still end on the context limit, so there is room to improve.
 
-**3. Teacher sheet (T-prep):** see "Teacher on the grid's CLM edits" below. **Your morning job:** hand-label `analysis/out/gate-8k_audit.csv`, then run `uv run python analysis/teacher_sheet.py --score-audit analysis/out/gate-8k_audit.csv`.
+**3. Teacher on the grid's CLM edits (T-prep, done)**
+- **Coverage:** all 611 zero-shot CLM edits, scored by the checker (string-matching oracle) and the teacher (DeepSeek V4.1 Flash on SAIL). 0 parse failures. About 4.1M prompt + 1.0M completion tokens.
+
+  | checker ↓ / teacher → | harmful | neutral | good |
+  |---|---|---|---|
+  | harmful | 215 | 6 | 111 |
+  | neutral | 6 | 52 | 0 |
+  | good | 81 | 3 | 137 |
+
+  - Sign agreement is 0.66. On "harmful", the teacher's precision against the checker is 0.71 and its recall 0.65.
+  - Teacher scores: −2: 253, −1: 49, 0: 61, +1: 86, +2: 162.
+- **Headline (poster-worthy if the hand audit agrees):** about half of zero-shot CLM edits are harmful by both judges. The checker flags 332/611; the teacher flags 302/611. The edits are huge compactions (e.g. 4000 → 200 tokens) that often drop facts still needed. That's the problem arm T's per-edit reward targets.
+- **What the disagreements look like** (spot-checked 6):
+  - **Teacher harmful, checker good (81):** the teacher catches semantic damage the checker can't see. Examples: a note adding a false fact ("Arataca is in Venezuela"), a key clue dropped that string matching didn't tie to the question, a wrong conclusion kept.
+  - **Checker harmful, teacher good (111):** the checker flags a dropped supporting paragraph, but the agent often kept the needed fact in its short note. The checker's fact-retention test (60-char prefix / 80% content words) misses paraphrases.
+  - Overall, the teacher looks *more* right than the checker in the cases sampled, but 6 is anecdotal. The hand audit decides.
+- **Your morning job (~1 h):**
+  1. Hand-label the 100 rows of `analysis/out/gate-8k_audit.csv`: column `YOUR_LABEL`, values −1 / 0 / +1. Half the rows are disagreements; it's git-ignored, so it's only on this laptop.
+  2. Run `uv run python analysis/teacher_sheet.py --score-audit analysis/out/gate-8k_audit.csv`.
+  3. That prints both judges' agreement with you. It's the number that justifies the teacher as arm T's reward, and goes on the poster.
+- All edits with both labels: `analysis/out/gate-8k_edits.jsonl`.
 
 **4. To check when you wake up:**
 - `modal app logs teachclm-arm-a` (or the Modal dashboard): is it still running, and is the reward rising?
