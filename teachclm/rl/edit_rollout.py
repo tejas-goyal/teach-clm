@@ -39,7 +39,7 @@ from teachclm.agent.sandbox import LocalSandbox
 from teachclm.reward.edit_formula import edit_score
 from teachclm.rl.qwen_chat import encode_prompt, parse_completion
 from teachclm.rl.stepwise import EpisodeResult, StepRecord
-from teachclm.tasks.mem1_qa import Mem1Task
+from teachclm.tasks.mem1_qa import Mem1Task, em
 
 
 def _formula(before, after, task, answered, tokens_before, tokens_after) -> tuple[float, dict]:
@@ -111,6 +111,14 @@ async def edit_sample(snap: dict, lm, *, settings: dict, reward: Callable | None
             first = command.strip().split(maxsplit=1)[0] if command.strip() else ""
             out["action"] = first if first in ("search", "answer") else (
                 "submit" if action["type"] == "done" else "other_command")
+            if first == "answer" and os.environ.get("TEACHCLM_ARMT_ANSWER_REWARD", "zero") == "em":
+                # Tejas's rule for a reply that answers: 1 if right, else 0 (here: this sub-question,
+                # by exact match, and only if it was not already answered correctly)
+                new = {int(k): v for k, v in json.loads(sb.answers_path.read_text() or "{}").items()}                     if sb.answers_path.exists() else {}
+                gained = [k for k, v in new.items() if answered.get(k) != v
+                          and em(v, task.subquestions[k - 1].aliases) and not em(answered.get(k), task.subquestions[k - 1].aliases)]
+                out["reward"] = 1.0 if gained else 0.0
+                out["info"] = {"answer_correct": bool(gained)}
             return out
         out["action"] = "edit"
         after_text = render_editable(messages, protect=protect)

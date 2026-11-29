@@ -199,6 +199,8 @@ def train(a: dict) -> dict:
            "TEACHCLM_SUCCESS_THRESHOLD": str(a["success_threshold"]),
            "TEACHCLM_EDIT_REWARD": a.get("edit_reward") or "formula",
            "TEACHCLM_ARMT_COMPACT_NOTICE": "1" if a.get("compact_notice") else "0",
+           "TEACHCLM_ARMT_ANSWER_REWARD": a.get("answer_reward") or "zero",
+           "TEACHCLM_TEACHER_BACKEND": a.get("teacher_backend") or "sail",
            "TEACHCLM_RETRIEVER_URL": a.get("retriever_url") or "",
            "TEACHCLM_SANDBOX_BASE": "/var/tmp/teachclm"}
     cmd = [PY, "-m", "teachclm.rl.stepwise_skyrl", *_overrides(a, data_dir)]
@@ -257,7 +259,7 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
          run_name: str = "toy-rewrite", seed: int = 0, gpu_mem_util: float = 0.5, memory_gb: int = 32,
          micro_train: int = 1, micro_fwd: int = 2, resume: bool = False, snapshots: str = "",
          edit_reward: str = "formula", teacher_secret: str = "teachclm-teacher", compact_notice: bool = False,
-         max_hours: float = 0.0):
+         max_hours: float = 0.0, answer_reward: str = "zero", teacher_backend: str = "sail"):
     n_gpus = int(gpu.split(":")[1]) if ":" in gpu else 1
     mem1 = task in ("mem1", "mem1-edit")
     arm_t = task == "mem1-edit"
@@ -275,6 +277,7 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
         "rollout": ("teachclm.rl.edit_rollout:edit_rollout" if arm_t else
                     "teachclm.rl.mem1_rollout:clm_rollout" if mem1 else "teachclm.rl.toy:toy_rollout"),
         "snapshots": snapshots, "edit_reward": edit_reward, "compact_notice": compact_notice,
+        "answer_reward": answer_reward, "teacher_backend": teacher_backend,
         "episode_cfg": episode_cfg,
         # lengths: the dataset prompt is just the task; a turn's prompt is the whole context (budget + template)
         "max_prompt": 2048 if mem1 else 512,

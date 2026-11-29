@@ -134,7 +134,7 @@ def build_stepwise_output(
         m["armt/frac_edit"] = len(edits) / len(armt)
         m["armt/frac_excluded"] = sum(1 for e in armt if e.info.get("exclude")) / len(armt)
         for k in ("space", "retention", "faithful"):
-            vals = [float(e.info[k]) for e in edits if k in e.info]
+            vals = [float(e.info[k]) for e in edits if e.info.get(k) is not None]
             if vals:
                 m[f"armt/mean_{k}"] = sum(vals) / len(vals)
         for act in ("search", "answer", "no_tool_call", "format_error"):
