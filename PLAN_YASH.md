@@ -50,6 +50,16 @@
 - **For the poster:** "arm A (the CLM recipe, reproduced at our scale) barely moves the zero-shot policy in 25 steps". That is the baseline arm T has to beat, and it motivates denser per-edit credit.
   - Caveat to state: 800 training episodes vs. the paper's far larger run.
 - Figure: `analysis/figures/arm_a_vs_grid.png`. Table: `uv run python analysis/compare.py gate-8k arm-a-run1-step20 arm-a-run1-step25`.
+- **Edit quality, zero-shot vs. arm A step 25** (all CLM edits in the 300-task evals; teacher = DeepSeek V4.1 Flash):
+
+  | | edits | checker: harmful | teacher: harmful | teacher: good |
+  |---|---|---|---|---|
+  | zero-shot CLM | 611 | 54.3% | 49.4% | 40.6% |
+  | arm A step 25 | 622 | 50.2% | 42.6% | 46.0% |
+
+  - Arm A edits are somewhat less often harmful: −7 points by the teacher (naive z ≈ 2.4), −4 points by the checker (not significant). Edits cluster within episodes, so the true uncertainty is larger than the naive z suggests. Treat it as suggestive.
+  - Still, over 40% of edits are harmful after arm A. That's the headroom for arm T's per-edit reward.
+  - Data: `analysis/out/arm-a-run1-step25_edits.jsonl`.
 - **Arm T must be evaluated with exactly this harness:** `run_eval` + `compare.py`, the same 300 tasks, temperature 0.7, 8K budget.
 - **Checkpoint serving verified:** vLLM 0.33 loads the adapters next to the base model. Recipe in `configs/eval_arm_a.yaml`; per-checkpoint configs in `configs/eval_arm_a_s*.yaml`.
 - **Deviation: success threshold 0.5 (not all-correct).** In the 3-step test with all-correct, `frac_a_eff_nonzero` was 0 at every step (success rate 0–3%), so CLM's efficiency term never fired and arm A reduced to plain GRPO. With "≥ 2 of 4 sub-questions correct" the a_eff gate gets groups with ≥ 2 successes. This is decision 1's planned fallback. **Arm T on MEM1 must use the same threshold** (it's a CLI flag: `--success-threshold 0.5`).
