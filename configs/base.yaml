@@ -11,7 +11,7 @@ model:
 agent:
   prompt: clm_default           # CLM's system prompt + open_problems task template (as in bcp.yaml), unmodified
   tool: bash                    # clm_harness.utils.tool_schemas.BASH_TOOL
-  context_budget_tokens: TBD    # chosen by the context-limit check (8192, else 4096)
+  context_budget_tokens: 8192   # chosen by the context-limit check (gate-8k passed: CLM N=4 edit rate 57%, Full -28 pts N=2->8)
   context_budget_reserve_tokens: 2048   # ClmAgent default
   max_steps: 40                 # task steps per episode = max(40, 4N+8); free context-edit turns don't count
   max_tokens_per_turn: 2048     # a reply cut off at this limit is never executed (format failure)
@@ -33,7 +33,7 @@ sampling:
 
 task:
   dataset: mem1_qa              # HotpotQA + NQ (FlashRAG), N questions per task
-  n_questions_train: TBD        # chosen by the context-limit check
+  n_questions_train: 4          # 57% of zero-shot CLM episodes edit at N=4, 8K
   eval_files: data/mem1/eval_{hotpotqa,nq}_n{N}.jsonl
   train_files: data/mem1/train_{hotpotqa,nq}_n{N}.jsonl
   reward: fraction of sub-questions exact-match correct (teachclm.tasks.mem1_qa.grade)
