@@ -31,6 +31,7 @@ Once a teammate's piece lands, wiring it in takes about an hour.
   - **Chunk 1 finding:** batching on CPU gave only 1.5 queries/s (p50 43 s at 64 in flight). The CPU flat search is compute-bound, so search moves to a GPU: fp16 vectors (32 GB) on an L40S, exact matmul + top-k. Needs a one-time `to_fp16`. vLLM options done (`TEACHCLM_VLLM_MAX`, `TEACHCLM_VLLM_LORA`, `TEACHCLM_VLLM_APP`; settings forwarded to the container via a Secret).
   - **Chunk 2 done:** `metrics/flops.py` calls the paper's `compute_trajectory_flops` on exact `prompt_token_ids` (6 tests, including a hand-computed value).
   - **Chunk 3 done:** `agent/baselines.py` (Truncate, Summarize, Mem1Loop with MEM1's verbatim prompt and pruning), 9 tests. Note: Mem1Loop must call the raw completions API (its `<think>` tags clash with Qwen's reasoning parser).
+  - **Chunk 1 done (GPU retriever):** 87.7 queries/s at 64 in flight (was 1.5), p50 0.60 s, warm single query 0.17 s; same top-3 and scores as the CPU flat index. Cold start ~50 s.
   - **Chunk 4 in progress:** `rl/qwen_chat.py` done. The live test PASS: our prompt token count = the server's; our tool-call parse = vLLM's `qwen3_coder`.
   - **Open question for the team:** CLM runs Qwen with thinking ON by default (`enable_thinking=True`). Decide on/off once, in `configs/base.yaml`, for evals and RL alike.
 
@@ -98,10 +99,10 @@ Each **chunk** is one unit to hand to Claude in auto mode. 🔒 = waits on a tea
 - [x] Start `uv run modal run --detach infra/skyrl_smoke.py` (builds the SkyRL image and confirms the baseline still trains)
 
 ### Chunk 1: Retriever + vLLM scaling (~1.5 h)
-- [ ] `retriever.py`: replace the shared file handle + lock with `os.pread(fd, ...)`; keep FAISS batch search; `max_containers` from env; add a `load_test` entrypoint (64 concurrent queries, prints queries/s and p50/p95)
+- [x] `retriever.py`: replace the shared file handle + lock with `os.pread(fd, ...)`; keep FAISS batch search; `max_containers` from env; add a `load_test` entrypoint (64 concurrent queries, prints queries/s and p50/p95)
 - [x] `serve_vllm.py`: `max_containers` from env; optional `--enable-lora --lora-modules` from a volume path
-- [ ] Redeploy; check passes; load test shows ≥10× the serialized throughput
-- [ ] Commit + push to main
+- [x] Redeploy; check passes; load test shows ≥10× the serialized throughput
+- [x] Commit + push to main
 
 ### Chunk 2: FLOPs (~1 h)
 - [x] `metrics/flops.py`: `to_atif(calls, model_key) -> Trajectory` (cut a segment wherever a prompt doesn't extend the previous one); `episode_flops(...)`; summary calls via `aux_prefill_tokens` / `aux_gen_tokens`
