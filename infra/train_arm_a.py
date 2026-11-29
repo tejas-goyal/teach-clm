@@ -242,7 +242,7 @@ def train(a: dict) -> dict:
         "training_done": "Training done!" in log,
     }
     if a["task"] == "mem1-edit":
-        for k in ("mean_reward", "frac_edit", "mean_space", "mean_retention", "mean_faithful", "frac_search",
+        for k in ("mean_reward", "frac_groups_with_signal", "frac_excluded", "frac_edit", "mean_space", "mean_retention", "mean_faithful", "frac_search",
                   "frac_answer", "frac_no_tool_call", "frac_format_error"):
             result[f"armt_{k}"] = [float(x) for x in re.findall(rf"armt/{k}=" + num, log)]
     result["PASS"] = (rc == 0 and result["training_done"] and len(losses) >= min(2, a["steps"]) and finite

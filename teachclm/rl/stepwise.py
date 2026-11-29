@@ -133,6 +133,11 @@ def build_stepwise_output(
         m["armt/mean_reward"] = sum(e.reward for e in armt) / len(armt)
         m["armt/frac_edit"] = len(edits) / len(armt)
         m["armt/frac_excluded"] = sum(1 for e in armt if e.info.get("exclude")) / len(armt)
+        by_g: dict = defaultdict(set)
+        for g, e in zip(groups, episodes):
+            if e.reward is not None and not e.info.get("exclude"):
+                by_g[g].add(round(float(e.reward), 6))
+        m["armt/frac_groups_with_signal"] = sum(1 for v in by_g.values() if len(v) > 1) / max(len(by_g), 1)
         for k in ("space", "retention", "faithful"):
             vals = [float(e.info[k]) for e in edits if e.info.get(k) is not None]
             if vals:
