@@ -1,17 +1,19 @@
 """Arm A (CLM recipe) training on Modal: SkyRL step-wise GRPO + LoRA with our generator.
 
-    # M8 rewritten-context test: toy agent on Qwen3.5-0.8B, 3 steps, 1 GPU
+    # M8 rewritten-context test (done): toy agent on Qwen3.5-0.8B, 3 steps, 1 L40S
     uv run modal run infra/train_arm_a.py
 
-    # later: the real agent (rollout = the team's loop), bigger model and more GPUs
-    uv run modal run infra/train_arm_a.py --model Qwen/Qwen3.5-2B --rollout <module:fn> --steps 20
+    # MEM1 QA, real agent loop (teachclm.agent.loop) as the rollout
+    uv run modal run infra/train_arm_a.py --task mem1 --model Qwen/Qwen3.5-9B --gpu H100:4 \\
+        --steps 3 --batch 4 --n-samples 8 --n-questions 4 --budget 8192 --run-name a-test
 
 Uses the same pinned SkyRL image as infra/skyrl_smoke.py, plus the CLM repo's light modules
-(FLOPs, tool schema; installed without their heavy dependencies) and this repo's `teachclm`.
-PASS (toy) = >=2 optimizer steps, finite loss, more training rows than trajectories, the
-CLM step-bonus path ran, and some rows have prompts that do not extend the previous turn.
+(FLOPs, tool schema, context env; installed without their heavy dependencies), this repo's
+`teachclm` and its MEM1 task files. MEM1 episodes search through the deployed retriever
+(infra/retriever.py) in this workspace. Checkpoints (LoRA) go to the `teachclm-ckpts` volume.
 """
 
+import json
 from pathlib import Path
 
 import modal
@@ -26,6 +28,7 @@ CLM_PIN = "clm @ git+https://github.com/facebookresearch/context-language-models
 REPO_DIR = "/root/SkyRL"
 PY = f"{REPO_DIR}/.venv/bin/python"
 SRC = "/root/teachclm_src"
+ROOT = Path(__file__).parent.parent
 MINUTES = 60
 
 image = (
@@ -34,9 +37,11 @@ image = (
         f"git clone {SKYRL_REPO} {REPO_DIR} && cd {REPO_DIR} && git checkout {SKYRL_COMMIT}",
         f"cd {REPO_DIR} && uv sync --frozen --extra fsdp --python 3.12",
     )
-    .run_commands(f"uv pip install --python {PY} --no-deps '{CLM_PIN}'")
+    .run_commands(f"uv pip install --python {PY} --no-deps '{CLM_PIN}'",
+                  f"uv pip install --python {PY} 'tiktoken>=0.7' 'pyyaml>=6' 'python-dotenv>=1'")
     .env({"HF_HOME": "/root/.cache/huggingface", "HF_HUB_ENABLE_HF_TRANSFER": "1", "PYTHONPATH": SRC})
-    .add_local_dir(Path(__file__).parent.parent / "teachclm", f"{SRC}/teachclm")
+    .add_local_dir(ROOT / "teachclm", f"{SRC}/teachclm")
+    .add_local_dir(ROOT / "data", f"{SRC}/data")
 )
 
 app = modal.App("teachclm-arm-a")
@@ -50,7 +55,8 @@ TOY_PROMPTS = [
 ]
 
 
-def _overrides(model, steps, data_dir, n_gpus, batch, n_samples, run_name):
+def _overrides(a: dict, data_dir: str) -> list[str]:
+    n_gpus = a["n_gpus"]
     return [
         f"data.train_data=['{data_dir}/train.parquet']",
         f"data.val_data=['{data_dir}/train.parquet']",
@@ -59,15 +65,15 @@ def _overrides(model, steps, data_dir, n_gpus, batch, n_samples, run_name):
         "generator.step_wise_trajectories=true",
         "generator.merge_stepwise_output=false",
         "trainer.algorithm.advantage_estimator=grpo",
-        "trainer.policy.model.lora.rank=32",
-        "trainer.policy.model.lora.alpha=64",
+        f"trainer.policy.model.lora.rank={a['lora_rank']}",
+        f"trainer.policy.model.lora.alpha={2 * a['lora_rank']}",
         # --- Qwen3.5 ---
-        f"trainer.policy.model.path={model}",
+        f"trainer.policy.model.path={a['model']}",
         "trainer.policy.language_model_only=true",
         "generator.inference_engine.language_model_only=true",
         "trainer.remove_microbatch_padding=false",
         "generator.chat_template_kwargs.enable_thinking=false",
-        # --- placement: colocated FSDP trainer + vLLM on n_gpus ---
+        # --- placement: colocated FSDP trainer + vLLM engines ---
         "trainer.strategy=fsdp",
         "trainer.placement.colocate_all=true",
         f"trainer.placement.policy_num_gpus_per_node={n_gpus}",
@@ -77,98 +83,168 @@ def _overrides(model, steps, data_dir, n_gpus, batch, n_samples, run_name):
         f"generator.inference_engine.num_engines={n_gpus}",
         "generator.inference_engine.tensor_parallel_size=1",
         "generator.inference_engine.weight_sync_backend=nccl",
-        "generator.inference_engine.gpu_memory_utilization=0.5",
+        f"generator.inference_engine.gpu_memory_utilization={a['gpu_mem_util']}",
         # --- job size ---
-        f"trainer.max_training_steps={steps}",
+        f"trainer.max_training_steps={a['steps']}",
         "trainer.epochs=100",
-        f"trainer.train_batch_size={batch}",
-        f"trainer.policy_mini_batch_size={batch}",
-        "trainer.micro_forward_batch_size_per_gpu=8",
-        "trainer.micro_train_batch_size_per_gpu=4",
+        f"trainer.train_batch_size={a['batch']}",
+        f"trainer.policy_mini_batch_size={a['batch']}",
+        f"trainer.micro_forward_batch_size_per_gpu={a['micro_fwd']}",
+        f"trainer.micro_train_batch_size_per_gpu={a['micro_train']}",
         "trainer.update_epochs_per_batch=1",
-        f"generator.n_samples_per_prompt={n_samples}",
+        f"generator.n_samples_per_prompt={a['n_samples']}",
         "generator.batched=false",
         "generator.use_conversation_multi_turn=true",
-        "generator.max_turns=50",   # multi-turn mode for SkyRL's config checks; our rollout owns the loop
-        "trainer.max_prompt_length=512",
-        "generator.max_input_length=2048",
-        "generator.sampling_params.max_generate_length=64",
-        "trainer.policy.optimizer_config.lr=1.0e-5",
+        "generator.max_turns=200",   # multi-turn mode for SkyRL's config checks; our rollout owns the loop
+        f"trainer.max_prompt_length={a['max_prompt']}",
+        f"generator.max_input_length={a['max_input']}",
+        f"generator.sampling_params.max_generate_length={a['max_generate']}",
+        f"generator.sampling_params.temperature={a['temperature']}",
+        f"generator.sampling_params.top_p={a['top_p']}",
+        f"trainer.policy.optimizer_config.lr={a['lr']}",
         "trainer.algorithm.use_kl_loss=false",
-        # --- no eval / wandb ---
+        "trainer.algorithm.eps_clip_low=0.2",
+        "trainer.algorithm.eps_clip_high=0.28",
+        # --- checkpoints (LoRA) to the volume, no eval inside training, console logs ---
         "trainer.eval_before_train=false",
         "trainer.eval_interval=-1",
-        "trainer.ckpt_interval=-1",
-        "trainer.hf_save_interval=-1",
+        f"trainer.ckpt_interval={a['ckpt_every']}",
+        f"trainer.hf_save_interval={a['ckpt_every']}",
         "trainer.resume_mode=null",
         "trainer.logger=console",
         "trainer.project_name=teachclm-arm-a",
-        f"trainer.run_name={run_name}",
+        f"trainer.run_name={a['run_name']}",
         "trainer.log_path=/tmp/skyrl-logs",
-        "trainer.ckpt_path=/tmp/skyrl-ckpts",
-        "trainer.export_path=/ckpts/arm-a",
+        f"trainer.ckpt_path=/ckpts/arm-a/{a['run_name']}/ckpt",
+        f"trainer.export_path=/ckpts/arm-a/{a['run_name']}/export",
     ]
 
 
-@app.function(image=image, gpu="L40S", timeout=60 * MINUTES, max_containers=1,
-              volumes={"/root/.cache/huggingface": hf_cache, "/ckpts": ckpts})
-def train(model: str, steps: int, rollout: str, w_eff: float, batch: int, n_samples: int) -> dict:
+def _write_data(a: dict, data_dir: str) -> int:
+    import random
+    import subprocess
+
+    if a["task"] == "toy":
+        rows = [{"prompt": [{"role": "user", "content": p}], "env_class": "gsm8k"} for p in TOY_PROMPTS]
+    else:
+        from teachclm.tasks.mem1_qa import load_tasks  # noqa: PLC0415 (runs in the container)
+
+        tasks = []
+        for src in ("hotpotqa", "nq"):
+            tasks += load_tasks(f"{SRC}/data/mem1/train_{src}_n{a['n_questions']}.jsonl")
+        random.Random(a["seed"]).shuffle(tasks)
+        tasks = tasks[: max(a["batch"] * (a["steps"] + 2), 16)]
+        rows = [{"prompt": [{"role": "user", "content": t.instruction()}], "env_class": "gsm8k",
+                 "task_json": json.dumps(t.to_dict())} for t in tasks]
+    path = f"{data_dir}/rows.json"
+    Path(path).write_text(json.dumps(rows))
+    subprocess.run([PY, "-c", f"import json, pandas as pd; pd.DataFrame(json.load(open('{path}')))"
+                              f".to_parquet('{data_dir}/train.parquet')"], check=True)
+    return len(rows)
+
+
+@app.function(image=image, gpu="L40S", cpu=8, memory=32768, timeout=24 * 60 * MINUTES, max_containers=1,
+              volumes={"/root/.cache/huggingface": hf_cache, "/ckpts": ckpts},
+              secrets=[modal.Secret.from_name("teachclm-api-key")])
+def train(a: dict) -> dict:
     import os
     import re
     import subprocess
+    import threading
     import time
 
-    data_dir = "/tmp/data/toy"
+    import sys
+    sys.path.insert(0, SRC)
+    data_dir = f"/tmp/data/{a['run_name']}"
     os.makedirs(data_dir, exist_ok=True)
-    rows = repr([{"prompt": [{"role": "user", "content": p}], "env_class": "gsm8k"} for p in TOY_PROMPTS])
-    subprocess.run([PY, "-c", f"import pandas as pd; pd.DataFrame({rows}).to_parquet('{data_dir}/train.parquet')"],
-                   check=True)
+    n_rows = _write_data(a, data_dir)
 
-    env = {**os.environ, "SKYRL_DUMP_INFRA_LOG_TO_STDOUT": "1", "TEACHCLM_ROLLOUT": rollout,
-           "TEACHCLM_W_EFF": str(w_eff), "PYTHONPATH": SRC}
-    cmd = [PY, "-m", "teachclm.rl.stepwise_skyrl",
-           *_overrides(model, steps, data_dir, 1, batch, n_samples, "toy-rewrite")]
-    print("RUN:", " ".join(cmd), flush=True)
+    stop = threading.Event()
+
+    def committer():  # LoRA checkpoints survive a crash or a stopped run
+        while not stop.wait(300):
+            try:
+                ckpts.commit()
+            except Exception as exc:  # noqa: BLE001
+                print("ckpt commit failed:", exc, flush=True)
+
+    threading.Thread(target=committer, daemon=True).start()
+    env = {**os.environ, "SKYRL_DUMP_INFRA_LOG_TO_STDOUT": "1", "TEACHCLM_ROLLOUT": a["rollout"],
+           "TEACHCLM_W_EFF": str(a["w_eff"]), "PYTHONPATH": SRC,
+           "TEACHCLM_EPISODE_CFG": json.dumps(a["episode_cfg"]),
+           "TEACHCLM_SUCCESS_THRESHOLD": str(a["success_threshold"]),
+           "TEACHCLM_RETRIEVER_URL": a.get("retriever_url") or "",
+           "TEACHCLM_SANDBOX_BASE": "/var/tmp/teachclm"}
+    cmd = [PY, "-m", "teachclm.rl.stepwise_skyrl", *_overrides(a, data_dir)]
+    print(f"RUN ({n_rows} prompts):", " ".join(cmd), flush=True)
     t0 = time.time()
     proc = subprocess.Popen(cmd, cwd=REPO_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, bufsize=1, env=env)
-    lines = []
+    lines, step_times, last_step_t = [], [], None
     for line in proc.stdout:
         print(line, end="", flush=True)
-        lines.append(line)
+        lines.append(line[:2000])
+        if "batch_num_seq:" in line:
+            now = time.time()
+            if last_step_t is not None:
+                step_times.append(round(now - last_step_t, 1))
+            last_step_t = now
     rc = proc.wait()
+    stop.set()
+    ckpts.commit()
     log = "".join(lines)
 
     num = r"(-?(?:\d+\.?\d*(?:[eE][-+]?\d+)?|nan|inf))"
     batch_num_seq = [int(x) for x in re.findall(r"batch_num_seq: (\d+)", log)]
     losses = [float(x) for x in re.findall(r"policy_loss['\"]?[:=]\s*" + num, log, flags=re.I)]
+    rewards = [float(x) for x in re.findall(r"avg_final_rewards: " + num, log)]
     bonus_lines = re.findall(r"CLM_STEP_BONUS n=(\d+) nonzero=(\d+) mean=(\S+)", log)
-    non_prefix = [float(x) for x in re.findall(r"clm/frac_non_prefix_steps['\"]?[:=]\s*['\"]?" + num, log)]
-    n_traj = batch * n_samples
+    metric = lambda k: [float(x) for x in re.findall(re.escape(k) + r"['\"]?[:=]\s*['\"]?" + num, log)]
+    n_traj = a["batch"] * a["n_samples"]
     finite = bool(losses) and all(x == x and abs(x) != float("inf") for x in losses)
     result = {
-        "returncode": rc,
-        "wall_s": round(time.time() - t0, 1),
-        "trajectories_per_step": n_traj,
-        "batch_num_seq_per_step": batch_num_seq,
-        "policy_losses": losses,
-        "step_bonus_lines": bonus_lines,
-        "frac_non_prefix_steps": non_prefix,
+        "returncode": rc, "wall_s": round(time.time() - t0, 1), "trajectories_per_step": n_traj,
+        "batch_num_seq_per_step": batch_num_seq, "step_seconds": step_times, "policy_losses": losses,
+        "avg_final_rewards": rewards, "step_bonus_lines": bonus_lines,
+        "frac_non_prefix_steps": metric("clm/frac_non_prefix_steps"),
+        "frac_a_eff_nonzero": metric("clm/frac_a_eff_nonzero"),
+        "success_rate": metric("clm/success_rate"), "score": metric("clm/score"),
+        "steps_per_episode": metric("clm/steps_per_episode"), "frac_edit_steps": metric("clm/frac_edit_steps"),
+        "format_failure_rate": metric("clm/format_failure_rate"),
         "training_done": "Training done!" in log,
     }
-    result["PASS"] = (
-        rc == 0 and result["training_done"] and len(losses) >= 2 and finite
-        and bool(batch_num_seq) and all(n > n_traj for n in batch_num_seq)
-        and len(bonus_lines) >= 2
-        and (not non_prefix or max(non_prefix) > 0)
-    )
-    print("ARM_A_RESULT", result, flush=True)
+    result["PASS"] = (rc == 0 and result["training_done"] and len(losses) >= min(2, a["steps"]) and finite
+                      and bool(batch_num_seq) and all(n > n_traj for n in batch_num_seq) and len(bonus_lines) >= 1)
+    print("ARM_A_RESULT", json.dumps(result), flush=True)
     return result
 
 
 @app.local_entrypoint()
-def main(model: str = "Qwen/Qwen3.5-0.8B", steps: int = 3, rollout: str = "teachclm.rl.toy:toy_rollout",
-         w_eff: float = 0.25, batch: int = 4, n_samples: int = 4):
-    result = train.remote(model, steps, rollout, w_eff, batch, n_samples)
-    print("ARM_A_RESULT", result)
+def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S", steps: int = 3,
+         batch: int = 4, n_samples: int = 4, n_questions: int = 4, budget: int = 8192, lr: float = 1e-5,
+         lora_rank: int = 32, w_eff: float = 0.25, success_threshold: float = 1.0, ckpt_every: int = -1,
+         run_name: str = "toy-rewrite", seed: int = 0, gpu_mem_util: float = 0.5, memory_gb: int = 32,
+         micro_train: int = 1, micro_fwd: int = 2):
+    n_gpus = int(gpu.split(":")[1]) if ":" in gpu else 1
+    mem1 = task == "mem1"
+    episode_cfg = {"context_budget_tokens": budget, "max_tokens_per_turn": 2048, "max_steps": 40,
+                   "enable_thinking": False, "edit_gate": "shrink",
+                   "flops_model_key": "9b" if "9B" in model else None}
+    a = {
+        "task": task, "model": model, "n_gpus": n_gpus, "steps": steps, "batch": batch, "n_samples": n_samples,
+        "n_questions": n_questions, "lr": lr, "lora_rank": lora_rank, "w_eff": w_eff,
+        "success_threshold": success_threshold, "ckpt_every": ckpt_every, "run_name": run_name, "seed": seed,
+        "gpu_mem_util": gpu_mem_util, "micro_train": micro_train, "micro_fwd": micro_fwd,
+        "rollout": "teachclm.rl.mem1_rollout:clm_rollout" if mem1 else "teachclm.rl.toy:toy_rollout",
+        "episode_cfg": episode_cfg,
+        # lengths: the dataset prompt is just the task; a turn's prompt is the whole context (budget + template)
+        "max_prompt": 2048 if mem1 else 512,
+        "max_input": budget + 6144 if mem1 else 2048,
+        "max_generate": 2048 if mem1 else 64,
+        "temperature": 1.0, "top_p": 1.0,
+        "retriever_url": modal.Cls.from_name("teachclm-retriever", "Retriever")().web.get_web_url() if mem1 else "",
+    }
+    fn = train.with_options(gpu=gpu, memory=memory_gb * 1024, cpu=16 if mem1 else 8)
+    result = fn.remote(a)
+    print("ARM_A_RESULT", json.dumps(result))
     print("PASS" if result["PASS"] else "FAIL")

@@ -81,6 +81,7 @@ class Prepared:
 class Policy:
     name = "base"
     uses_ctx_file = False
+    manages_history = False  # drops/summarizes old turns itself before each call
 
     def __init__(self, budget_tokens: int, reserve_tokens: int = 2048):
         self.budget_tokens = budget_tokens
@@ -105,6 +106,7 @@ class Full(Policy):
 
 class Truncate(Policy):
     name = "truncate"
+    manages_history = True
 
     async def before_call(self, messages, *, summarize_lm=None) -> Prepared:
         if self.budget.count(messages) <= self.budget.strict_target:
@@ -114,6 +116,7 @@ class Truncate(Policy):
 
 class Summarize(Policy):
     name = "summarize"
+    manages_history = True
 
     async def before_call(self, messages, *, summarize_lm=None) -> Prepared:
         if summarize_lm is None:
@@ -124,7 +127,7 @@ class Summarize(Policy):
         if self.budget.count(out) > self.budget.strict_target:  # summary + recent turns still too big
             has_summary = len(out) > 2 and str(out[2].get("content", "")).startswith(SUMMARY_HEADER)
             out = truncate(out, self.budget.strict_target, self.budget.count, pinned=3 if has_summary else 2)
-        return Prepared(out, res.aux_prefill_tokens, res.aux_gen_tokens, int(res.triggered))
+        return Prepared(out, res.aux_prefill_tokens, res.aux_gen_tokens, 1 if res.aux_prefill_tokens else 0)
 
 
 class Clm(Policy):
@@ -145,6 +148,23 @@ class Clm(Policy):
 
 
 POLICIES = {p.name: p for p in (Full, Truncate, Summarize, Clm)}
+
+
+def describe(pol: Policy) -> dict[str, Any]:
+    """Everything that defines a policy's behaviour, for logging with each result."""
+    import hashlib
+
+    b = pol.budget
+    d = {
+        "policy": pol.name,
+        "system_prompt_sha256": hashlib.sha256(pol.system_prompt().encode()).hexdigest()[:16],
+        "budget_tokens": b.budget, "strict_target": b.strict_target, "reserve_tokens": b.reserve,
+        "nudge_ratios": list(b.nudge_ratios), "persistent_nudge_ratio": b.persistent_nudge_ratio,
+        "max_num_retry_on_limit": b.max_num_retry_on_limit, "retry_edit_margin_tokens": b.retry_edit_margin,
+    }
+    if isinstance(pol, Summarize):
+        d.update(summary_ratio=0.9, summary_keep_recent=2, summary_max_tokens=1024)
+    return d
 
 
 def make_policy(name: str, budget_tokens: int, reserve_tokens: int = 2048) -> Policy:

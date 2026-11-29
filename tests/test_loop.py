@@ -87,9 +87,9 @@ def test_full_policy_prompt_and_no_readout():
 
 
 def test_path_mapping_and_tools_in_sandbox():
-    ep, lm = run("clm", ["ls /tmp/.live_ctx && pwd", "answer 7 x", SUBMIT])
+    ep, lm = run("clm", ["ls /tmp/.live_ctx && pwd && touch /tmp/scratch && ls /tmp", "answer 7 x", SUBMIT])
     out = TOK.decode(lm.prompts[1])
-    assert "LIVE_CTX_MAIN.txt" in out and "/tmp/episode/work" in out
+    assert "LIVE_CTX_MAIN.txt" in out and "/app" in out and "scratch" in out
     assert "there are only 2 questions" in TOK.decode(lm.prompts[2])
 
 
@@ -129,10 +129,11 @@ def test_baseline_never_touches_context_file():
 def test_edit_matching_on_a_path_applies():
     show = "pwd; python3 -c \"print('pad ' * 300)\""
     drop = ("python3 -c \"import re;p='/tmp/.live_ctx/LIVE_CTX_MAIN.txt';s=open(p).read();"
-            "s=s.replace('/tmp/episode/work','');s=re.sub(r'(pad )+','',s);open(p,'w').write(s)\"")
+            "s=s.replace('/app','');s=re.sub(r'(pad )+','',s);open(p,'w').write(s)\"")
     ep, lm = run("clm", [show, drop, SUBMIT])
     assert ep.calls[1].ctx_changed, ep.counters
-    assert "/tmp/episode/work" in ep.edits[0]["before"] and "/tmp/episode/work" not in ep.edits[0]["after"]
+    assert "/app" in ep.edits[0]["before"]
+    assert ep.edits[0]["after"].count("/app") < ep.edits[0]["before"].count("/app")
     assert "/var/tmp" not in "".join(TOK.decode(p) for p in lm.prompts)  # real paths never reach the model
 
 
@@ -141,3 +142,44 @@ def test_summarize_policy_summarizes_and_bills():
     ep, lm = run("summarize", [big] * 6 + [SUBMIT], budget_tokens=4096, reserve_tokens=512)
     assert ep.n_aux_calls >= 1 and ep.aux_prefill_tokens > 0
     assert any("[Summary of earlier work" in TOK.decode(p) for p in lm.prompts)
+
+
+def test_command_that_closes_pipes_and_sleeps_times_out():
+    ep, lm = run("full", ["exec >&- 2>&-; sleep 600", SUBMIT], command_timeout=3)
+    assert "timed out" in TOK.decode(lm.prompts[1]) and ep.stop_reason == "submitted"
+
+
+def test_background_job_does_not_stretch_the_command():
+    import time
+    t0 = time.time()
+    ep, lm = run("full", ["sleep 300 & echo started", SUBMIT], command_timeout=60)
+    assert time.time() - t0 < 30 and ep.calls[0].return_code == 0
+
+
+def test_unedited_mirror_with_mapped_paths_is_not_an_edit():
+    ep, lm = run("clm", ["ls -a /tmp /tmp/.bash_ctx_state; echo /tmp/.live_ctx/x /app/y /episode/z", "echo hi", SUBMIT])
+    assert not any(c.ctx_changed for c in ep.calls) and ep.edits == []
+
+
+def test_key_is_redacted():
+    import os
+    os.environ["TEACHCLM_API_KEY"] = "sekrit-key-123"
+    try:
+        ep, lm = run("full", ['cat "$TEACHCLM_KEY_FILE"', SUBMIT])
+    finally:
+        del os.environ["TEACHCLM_API_KEY"]
+    assert "sekrit-key-123" not in TOK.decode(lm.prompts[1]) and "[REDACTED]" in TOK.decode(lm.prompts[1])
+
+
+def test_episodes_have_private_tmp():
+    import asyncio as aio
+    from teachclm.agent.sandbox import LocalSandbox
+    a, b = LocalSandbox(), LocalSandbox()
+    try:
+        aio.run(a.exec("echo secret > /tmp/note"))
+        res = aio.run(b.exec("cat /tmp/note; ls /tmp"))
+        assert "secret" not in res.stdout and "No such file" in res.stderr
+        assert "/var/tmp" not in aio.run(a.exec("pwd; echo $HOME $TMPDIR; which search")).stdout
+    finally:
+        a.cleanup()
+        b.cleanup()

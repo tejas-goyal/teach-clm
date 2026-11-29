@@ -42,7 +42,8 @@ base_image = (
 
 def with_local_code(img: modal.Image) -> modal.Image:
     """Local files go last (Modal mounts them at container start instead of rebuilding)."""
-    return img.add_local_python_source("teachclm", "infra").add_local_dir(ROOT / "data", "/root/data")
+    return (img.add_local_python_source("teachclm", "infra").add_local_dir(ROOT / "data", "/root/data")
+            .add_local_dir(ROOT / "configs", "/root/configs"))
 
 
 image = with_local_code(base_image)
@@ -74,8 +75,8 @@ def run_shard(cfg: dict, items: list[dict]) -> list[dict]:
     from teachclm.tasks.mem1_qa import Mem1Task
 
     episode = _load_fn(cfg["episode_fn"])
-    lm = VllmCompletions(cfg["vllm_url"], temperature=cfg["temperature"], top_p=cfg["top_p"],
-                         concurrency=cfg.get("concurrency", 16))
+    lm = VllmCompletions(cfg["vllm_url"], model=cfg.get("served_model", "qwen35-9b"), temperature=cfg["temperature"],
+                         top_p=cfg["top_p"], concurrency=cfg.get("concurrency", 16))
 
     async def one(item, sem):
         task = Mem1Task.from_dict(item["task"])
@@ -168,7 +169,7 @@ def summarize(rows: list[dict]) -> str:
 
 
 @app.local_entrypoint()
-def main(config: str, summary_only: bool = False, shard_size: int = 16, limit: int = 0):
+def main(config: str, summary_only: bool = False, shard_size: int = 16, limit: int = 0, allow_dirty: bool = False):
     import yaml
     from dotenv import load_dotenv
 
@@ -189,6 +190,8 @@ def main(config: str, summary_only: bool = False, shard_size: int = 16, limit: i
                                         cwd=ROOT).stdout.strip()
         dirty = subprocess.run(["git", "status", "--porcelain", "teachclm", "infra"], capture_output=True,
                                text=True, cwd=ROOT).stdout.strip()
+        if dirty and not allow_dirty:
+            raise SystemExit("uncommitted changes in teachclm/ or infra/: commit first (or --allow-dirty for a smoke test)")
         cfg["git_sha"] += "+dirty" if dirty else ""
         cfg["model_revision"] = REVISION
         cfg["vllm_url"] = modal.Function.from_name("teachclm-vllm", "serve").get_web_url()

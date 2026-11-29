@@ -3,7 +3,7 @@
 They run inside the episode's sandbox as small Python scripts on PATH. Settings come from the
 sandbox environment:
     TEACHCLM_RETRIEVER_URL   base URL of infra/retriever.py's deployment
-    TEACHCLM_API_KEY         bearer key for it
+    TEACHCLM_KEY_FILE        file holding the bearer key for it (or TEACHCLM_API_KEY directly)
     TEACHCLM_ANSWERS         path of the answers file (JSON: {"1": "...", ...})
 
 `search` prints MEM1's passage format (Mem1/inference/data_pipelines.py):

@@ -6,16 +6,19 @@ container; here each episode gets a private directory instead, so many episodes 
 side in one container. (teammate's teachclm Modal-Sandbox runner gives one container per episode;
 that is stronger isolation at a higher start-up cost.)
 
-Paths. CLM's prompt names fixed paths (/tmp/.live_ctx/LIVE_CTX_MAIN.txt, the persistent-shell
-state dir /tmp/.bash_ctx_state). Everything the model and ContextEnv see uses those paths: give
-ContextEnv the default `Paths` (`paths_namespace()`), and this sandbox maps them to the episode's
-own directories in both directions - in commands before they run, in outputs after, and in the
-context-file text on upload/download (so an edit that searches for a path it saw still matches).
+Paths. Each episode sees a private /tmp (holding CLM's /tmp/.live_ctx/LIVE_CTX_MAIN.txt and the
+persistent-shell state /tmp/.bash_ctx_state, as in Harbor's container) and a private working
+directory /app (Harbor's default). Both are directories of the episode root on the host; this
+sandbox maps `/tmp` and `/app` (as whole path components) in commands before they run, in outputs
+after, and in the context-file text on upload/download, so an edit that searches for a path it saw
+still matches. ContextEnv gets the paper's paths (`paths_namespace()`).
 
-Isolation (partial): episode roots live in a 0700 directory outside /tmp with their own HOME and
-TMPDIR, so a stray `ls /tmp` or `rm -rf /tmp/*` does not reach sibling episodes. They share a
-uid, so a determined command could still find them; per-episode containers would close that.
-The retriever key is kept in a file outside the episode root, not in the model's environment.
+Isolation (partial): episode roots live in a 0700 directory outside /tmp, so `ls /tmp` or
+`rm -rf /tmp/*` only touches the episode's own /tmp. Episodes share a uid, so a determined command
+could still reach siblings through other absolute paths; paths built up in code
+(e.g. "/t" + "mp") are not mapped. Per-episode containers would close both.
+The retriever key is kept in a file next to the episode root (not in the model's environment) and
+is redacted from everything the model sees.
 
 The episode gets `search` and `answer` on its PATH (teachclm.tasks.qa_tools).
 """
@@ -33,9 +36,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
+import re
+
 CLM_CTX_DIR = "/tmp/.live_ctx"
 CLM_STATE_DIR = "/tmp/.bash_ctx_state"
-SHOWN_ROOT = "/tmp/episode"           # how the episode root appears to the model
+SHOWN_BIN = "/usr/local/teachclm/bin"  # where `search` and `answer` appear to live
+SHOWN_ROOT = "/episode"                 # anything else under the episode root
+_COMPONENT = r"(?<![\w.~/-]){}(?=/|[^\w.-]|$)"
 MAX_OUTPUT_BYTES = 2_000_000          # per stream; ContextEnv truncates further for the model
 BASE_DIR = Path(os.environ.get("TEACHCLM_SANDBOX_BASE", "/var/tmp/teachclm"))
 
@@ -67,7 +74,11 @@ async def _read_capped(stream: asyncio.StreamReader, cap: int, on_overflow) -> b
         if not chunk:
             return bytes(buf)
         if len(buf) < cap:
-            buf += chunk[: cap - len(buf)]
+            room = cap - len(buf)
+            buf += chunk[:room]
+            if len(chunk) > room and not over:
+                over = True
+                on_overflow()
         elif not over:
             over = True
             on_overflow()
@@ -77,21 +88,27 @@ class LocalSandbox:
     def __init__(self, root: str | Path | None = None, *, env: dict[str, str] | None = None,
                  tools: bool = True, api_key: str | None = None):
         self.root = Path(root or tempfile.mkdtemp(prefix="ep_", dir=_base_dir()))
-        self.ctx_dir = self.root / "live_ctx"
-        self.state_dir = self.root / "bash_state"
-        self.workdir = self.root / "work"
+        self.tmp_dir = self.root / "tmp"            # the episode's /tmp
+        self.workdir = self.root / "app"            # the episode's /app (cwd, HOME)
         self.bin_dir = self.root / "bin"
-        self.tmp_dir = self.root / "tmp"
-        for d in (self.ctx_dir, self.state_dir, self.workdir, self.bin_dir, self.tmp_dir):
+        self.ctx_dir = self.tmp_dir / ".live_ctx"
+        self.state_dir = self.tmp_dir / ".bash_ctx_state"
+        for d in (self.ctx_dir, self.state_dir, self.workdir, self.bin_dir):
             d.mkdir(parents=True, exist_ok=True)
         self.answers_path = self.root / "answers.json"
         # the key lives next to (not inside) the root, so `env` or `cat` in the episode don't show it
         self.key_path = self.root.with_name(self.root.name + ".key")
         key = api_key if api_key is not None else os.environ.get("TEACHCLM_API_KEY", "")
-        self.key_path.write_text(key)
-        self.key_path.chmod(0o600)
-        self._map = [(CLM_CTX_DIR, str(self.ctx_dir)), (CLM_STATE_DIR, str(self.state_dir)),
+        fd = os.open(self.key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(key)
+        self._key = key
+        self._mirror_texts: dict[str, tuple[str, str]] = {}  # real path -> (text written, text shown)
+        # shown -> real; to_real matches shown paths as whole components, to_fake replaces real
+        # prefixes (most specific first)
+        self._map = [("/tmp", str(self.tmp_dir)), ("/app", str(self.workdir)), (SHOWN_BIN, str(self.bin_dir)),
                      (SHOWN_ROOT, str(self.root))]
+        self._real_re = [(re.compile(_COMPONENT.format(re.escape(fake))), real) for fake, real in self._map]
         extra = dict(env or {})
         extra.pop("TEACHCLM_API_KEY", None)
         self.env = {
@@ -122,13 +139,15 @@ class LocalSandbox:
 
     # --------------------------------------------------------------- path map
     def to_real(self, text: str) -> str:
-        for fake, real in self._map:
-            text = text.replace(fake, real)
+        for pattern, real in self._real_re:
+            text = pattern.sub(lambda _m, r=real: r, text)
         return text
 
     def to_fake(self, text: str) -> str:
         for fake, real in self._map:  # most specific first: ctx/state dirs live under the root
             text = text.replace(real, fake)
+        if self._key:
+            text = text.replace(self._key, "[REDACTED]")
         return text
 
     # -------------------------------------------------------------------- API
@@ -149,16 +168,28 @@ class LocalSandbox:
         overflow = lambda: kill(f"[output exceeded {MAX_OUTPUT_BYTES} bytes; command killed]")
         readers = asyncio.gather(_read_capped(proc.stdout, MAX_OUTPUT_BYTES, overflow),
                                  _read_capped(proc.stderr, MAX_OUTPUT_BYTES, overflow))
+        out = err = b""
         try:
-            out, err = await asyncio.wait_for(asyncio.shield(readers), timeout=timeout_sec)
-            rc = await proc.wait()
-        except asyncio.TimeoutError:
-            kill(f"[command timed out after {timeout_sec}s]")
-            try:
-                out, err = await asyncio.wait_for(readers, timeout=5)
-            except asyncio.TimeoutError:  # a detached grandchild still holds the pipe
-                out, err = b"", b""
-            rc = 124
+            # wait for bash itself to exit. Not proc.wait(): asyncio's wait() also waits for the
+            # pipes to close, which a background child (`cmd &`) keeps open.
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + timeout_sec
+            while proc.returncode is None and loop.time() < deadline:
+                await asyncio.sleep(0.05)
+            rc = proc.returncode
+            if rc is None:
+                kill(f"[command timed out after {timeout_sec}s]")
+                for _ in range(100):
+                    if proc.returncode is not None:
+                        break
+                    await asyncio.sleep(0.05)
+                rc = 124
+            try:  # background children may still hold the pipes: short grace, then kill them
+                out, err = await asyncio.wait_for(asyncio.shield(readers), timeout=1.0)
+            except asyncio.TimeoutError:
+                kill()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    out, err = await asyncio.wait_for(readers, timeout=5)
         finally:
             kill()  # no background children outlive the command
         dec = lambda b: self.to_fake((b or b"").decode("utf-8", errors="replace"))
@@ -168,12 +199,18 @@ class LocalSandbox:
     async def upload_file(self, source_path: str, target_path: str) -> None:
         dst = Path(self.to_real(target_path))
         dst.parent.mkdir(parents=True, exist_ok=True)
-        text = Path(source_path).read_text(encoding="utf-8", errors="replace")
-        dst.write_text(self.to_real(text), encoding="utf-8")
+        shown = Path(source_path).read_text(encoding="utf-8", errors="replace")
+        real = self.to_real(shown)
+        dst.write_text(real, encoding="utf-8")
+        self._mirror_texts[str(dst)] = (real, shown)
 
     async def download_file(self, source_path: str, target_path: str) -> None:
-        text = Path(self.to_real(source_path)).read_text(encoding="utf-8", errors="replace")
-        Path(target_path).write_text(self.to_fake(text), encoding="utf-8")
+        src = self.to_real(source_path)
+        text = Path(src).read_text(encoding="utf-8", errors="replace")
+        written, shown = self._mirror_texts.get(src, (None, None))
+        # path mapping is not perfectly invertible; an untouched file must read back unchanged,
+        # or ContextEnv would see an edit nobody made
+        Path(target_path).write_text(shown if text == written else self.to_fake(text), encoding="utf-8")
 
     def cleanup(self) -> None:
         shutil.rmtree(self.root, ignore_errors=True)

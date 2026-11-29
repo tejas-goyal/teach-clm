@@ -103,6 +103,8 @@ def _summarize_lm(lm: LMClient, enable_thinking: bool, max_tokens: int = 1024):
         gen = await lm.generate(ids, max_tokens=max_tokens)
         if gen is None:
             return "", len(ids), 0
+        if gen.stop_reason == "length":  # a cut-off summary is not used (billed all the same)
+            return "", len(ids), gen.n_tokens
         msg, _ = parse_completion(gen.text, tools=None, thinking=enable_thinking)
         return msg.get("content") or "", len(ids), gen.n_tokens
 
@@ -246,7 +248,13 @@ async def run_episode(
                 result = await ctx.execute(command, sb)
                 ctx_changed = False
                 block = ctx.append_submit_warning(command, ctx.format_tool_result(result))
-                tool_content = sb.to_fake(budget.cap_newest_output(messages + [msg], block))
+                if pol.manages_history:  # old turns will be dropped/summarized: cap against what stays
+                    pin = 3 if len(messages) > 2 and str(messages[2].get("content", "")).startswith(
+                        "[Summary of earlier work") else 2
+                    kept = messages[:pin]
+                else:
+                    kept = messages
+                tool_content = sb.to_fake(budget.cap_newest_output(kept + [msg], block))
             call.ctx_changed = ctx_changed
             call.return_code = result.return_code
             messages.append(msg)
@@ -297,22 +305,32 @@ def max_steps_for(n: int, base: int = 40) -> int:
     return max(base, 4 * n + 8)
 
 
-AGENT_KEYS = ("context_budget_tokens", "reserve_tokens", "max_steps", "max_tokens_per_turn", "enable_thinking",
-              "observation_max_chars", "command_timeout", "edit_gate", "flops_model_key", "temperature", "top_p")
+def base_agent_config() -> dict:
+    """The `agent:` block of configs/base.yaml (the shared settings of arm A and arm T)."""
+    from pathlib import Path
+
+    import yaml
+
+    for path in (Path(__file__).resolve().parents[2] / "configs" / "base.yaml", Path("/root/configs/base.yaml")):
+        if path.exists():
+            agent = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("agent") or {}
+            return {k: v for k, v in agent.items() if v != "TBD"}
+    return {}
 
 
 def episode_settings(cfg: dict, n: int) -> dict:
-    """Agent settings resolved from a run config (defaults = configs/base.yaml)."""
+    """Agent settings: configs/base.yaml's agent block, overridden by the run config."""
+    c = {**base_agent_config(), **cfg}
     return {
-        "budget_tokens": int(cfg["context_budget_tokens"]),
-        "reserve_tokens": int(cfg.get("reserve_tokens", 2048)),
-        "max_steps": max_steps_for(n, int(cfg.get("max_steps", 40))),
-        "max_tokens_per_turn": int(cfg.get("max_tokens_per_turn", 2048)),
-        "enable_thinking": bool(cfg.get("enable_thinking", False)),
-        "observation_max_chars": int(cfg.get("observation_max_chars", 10000)),
-        "command_timeout": int(cfg.get("command_timeout", 120)),
-        "edit_gate": str(cfg.get("edit_gate", CLM_EDIT_GATE)),
-        "flops_model_key": cfg.get("flops_model_key", "9b"),
+        "budget_tokens": int(c["context_budget_tokens"]),
+        "reserve_tokens": int(c.get("reserve_tokens", c.get("context_budget_reserve_tokens", 2048))),
+        "max_steps": max_steps_for(n, int(c.get("max_steps", 40))),
+        "max_tokens_per_turn": int(c.get("max_tokens_per_turn", 2048)),
+        "enable_thinking": bool(c.get("enable_thinking", False)),
+        "observation_max_chars": int(c.get("observation_max_chars", 10000)),
+        "command_timeout": int(c.get("command_timeout", 120)),
+        "edit_gate": str(c.get("edit_gate", CLM_EDIT_GATE)),
+        "flops_model_key": c.get("flops_model_key", "9b"),
     }
 
 
@@ -320,8 +338,12 @@ async def eval_episode(task: Task, policy: str, *, lm, retriever_url: str, cfg: 
     """Episode function for infra/run_eval.py. Each row carries the settings it ran with."""
     settings = episode_settings(cfg, task.n)
     ep = await run_episode(task, policy, lm=lm, retriever_url=retriever_url, **settings)
+    from teachclm.agent.policies import describe
+
     row = ep.result()
     row["config"] = {**settings, "temperature": cfg.get("temperature"), "top_p": cfg.get("top_p"),
                      "git_sha": cfg.get("git_sha"), "model": cfg.get("model", "Qwen/Qwen3.5-9B"),
-                     "model_revision": cfg.get("model_revision")}
+                     "model_revision": cfg.get("model_revision"), "served_model": cfg.get("served_model"),
+                     "policy_settings": describe(make_policy(policy, settings["budget_tokens"],
+                                                             settings["reserve_tokens"]))}
     return row
