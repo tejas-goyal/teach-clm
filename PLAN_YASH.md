@@ -13,7 +13,19 @@ Same 300 eval tasks and harness for every row; arm T = step 50 of `armt-mem1-yas
 | 4 (trained) | 0.340 | 0.380 | 0.383 | +0.003 [-0.045, +0.048] |
 | **8** | 0.207 | 0.211 | **0.318** | **+0.106 [+0.064, +0.150]** |
 
-Baselines at N=8: Summarize 0.191, Truncate 0.170, Full 0.109. Figure: `analysis/figures/armt_vs_arma.png`.
+Baselines at N=8: Summarize 0.191, Truncate 0.170, Full 0.109.
+
+**More training, arm T step 90:**
+
+| N | step 90 | T(90) - A (paired, 95% CI) |
+|---|---|---|
+| 2 | 0.505 | +0.005 [-0.045, +0.055] |
+| 4 | 0.395 | +0.015 [-0.030, +0.060] |
+| 8 | 0.301 | +0.090 [+0.046, +0.134] |
+
+- The N=8 gain holds; step 50 -> 90 adds nothing more at N=8 (within noise).
+- At N=4, step 90 is significantly above zero-shot (+0.055 [+0.005, +0.107]), but not above arm A.
+- Step 100 was not evaluated, to stay within Yash's Modal budget ($163.92 spent of ~$170). Figure: `analysis/figures/armt_vs_arma.png`.
 
 **Mechanism at N=8:**
 
