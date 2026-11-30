@@ -3,6 +3,33 @@
 ## CLEANUP (must do after arm T is done)
 - Delete Yash's SAIL key from Tejas's shared lab workspace: `MODAL_PROFILE=teel-lab-ace-ai uvx modal secret delete teachclm-teacher-yash` (created Nov 29 ~17:30 for arm T on MEM1).
 
+## HEADLINE (Mon Nov 30, ~1:50 AM): arm T beats arm A at N=8, compute-matched
+
+Same 300 eval tasks and harness for every row; arm T = step 50 of `armt-mem1-yash-main` (~3.1 h of training, vs arm A's 3.25 h).
+
+| N | zero-shot CLM | arm A step 25 | **arm T step 50** | T - A (paired, 95% CI) |
+|---|---|---|---|---|
+| 2 | 0.465 | 0.500 | 0.485 | -0.015 [-0.055, +0.030] |
+| 4 (trained) | 0.340 | 0.380 | 0.383 | +0.003 [-0.045, +0.048] |
+| **8** | 0.207 | 0.211 | **0.318** | **+0.106 [+0.064, +0.150]** |
+
+Baselines at N=8: Summarize 0.191, Truncate 0.170, Full 0.109. Figure: `analysis/figures/armt_vs_arma.png`.
+
+**Mechanism at N=8:**
+
+| | zero-shot | arm A | arm T |
+|---|---|---|---|
+| episodes ended by the context limit | 44% | 39% | **0%** |
+| edits per episode | 2.7 | 2.6 | 10.1 |
+| questions answered (of 8) | 4.0 | 4.0 | 6.0 |
+| submitted | 17% | 13% | 65% |
+
+**Caveats:**
+- More inference FLOPs at N=8 (928 vs 654 TF per episode), because episodes run longer instead of dying at the wall.
+- One seed per arm.
+- Arm T trained only on N=4 contexts (it generalizes to N=8).
+- Training (in teacher score) at step 50: reward 0.17 -> 0.66; edit rate at near-full contexts 33% -> 96%; retention of needed facts 0.55 -> 0.74-0.83; faithfulness ~0.9.
+
 ## ARM T (launched Sun Nov 29 ~8:40 PM on Tejas's lab workspace, profile `teel-lab-ace-ai`)
 - **Design (Tejas's teacher, unchanged code in `teachclm/teacher/`):** single-turn GRPO groups.
   - Start from a near-full snapshot of a training episode (< 1 search of room left, >= 5644 tokens; the harness's urgent nudge is already there in 99% of them).
