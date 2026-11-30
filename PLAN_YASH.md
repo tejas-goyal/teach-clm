@@ -3,6 +3,23 @@
 ## CLEANUP (must do after arm T is done)
 - Delete Yash's SAIL key from Tejas's shared lab workspace: `MODAL_PROFILE=teel-lab-ace-ai uvx modal secret delete teachclm-teacher-yash` (created Nov 29 ~17:30 for arm T on MEM1).
 
+## ARM T (launched Sun Nov 29 ~8:40 PM on Tejas's lab workspace, profile `teel-lab-ace-ai`)
+- **Design (Tejas's teacher, unchanged code in `teachclm/teacher/`):** single-turn GRPO groups.
+  - Start from a near-full snapshot of a training episode (< 1 search of room left, >= 5644 tokens; the harness's urgent nudge is already there in 99% of them).
+  - Sample 8 replies, execute each edit on a copy, score with the teacher: space (computed) x retention x faithfulness (DeepSeek V4.1 Flash on SAIL, structured JSON, Tejas's prompts).
+  - Non-edits score 0. Teacher failures are left out of the loss.
+- **MEM1 adapter (`teachclm/teacher/mem1.py`):** oracle = open sub-questions + gold answers + supporting sentences; search = 500 tokens; wall = 6144; trail check on search queries.
+- **Data:** 920 snapshots from 450 training questions (configs/snapshots_mem1*.yaml; never eval tasks).
+- **Pilot (2 steps):** 56-63% of groups have differing scores (Tejas's BCP pilot: 12-20%); 24-34% of replies are edits; 2.5-4 min/step.
+- **Runs** (9B, LoRA 32, lr 1e-5, group 8, 16 snapshots/step, temp 1.0, thinking off = arm A's settings; up to 100 steps, ckpt every 10, cap 6.5 h):
+  - `armt-mem1-yash-main`: answer replies score 0 (reward is only about editing). **The poster's arm T.**
+  - `armt-mem1-yash-ansem`: answer replies score 1 if correct (Tejas's BCP rule). Ablation.
+- **Command:** `MODAL_PROFILE=teel-lab-ace-ai uv run modal run --detach infra/train_arm_a.py --task mem1-edit --model Qwen/Qwen3.5-9B --gpu H100:4 --steps 100 --batch 16 --n-samples 8 --run-name <name> --memory-gb 384 --ckpt-every 10 --snapshots data/mem1/snapshots_mem1_all.jsonl --edit-reward teachclm.teacher.mem1:reward --teacher-secret teachclm-teacher-yash --teacher-backend sail --answer-reward {zero|em} --max-hours 6.5`
+- **Checkpoints:** Tejas's workspace, volume `teachclm-ckpts:/arm-t/<run>/export/global_step_N/policy`.
+- **Evals:** copy the adapter to Yash's volume, then `run_eval` + `compare.py` on the same 300 tasks.
+  - main: the compute-matched checkpoint (~3.5 h, same as arm A) + the final one;
+  - ansem: final only.
+
 ## MORNING REPORT (overnight Sun Nov 29; updated as work progresses)
 
 **Status at ~09:45: A–D done; arm A trained 25 steps (stopped at the budget cap); checkpoint evals running; teacher sheet ready**
