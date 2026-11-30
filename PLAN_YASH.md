@@ -24,6 +24,18 @@ Baselines at N=8: Summarize 0.191, Truncate 0.170, Full 0.109. Figure: `analysis
 | questions answered (of 8) | 4.0 | 4.0 | 6.0 |
 | submitted | 17% | 13% | 65% |
 
+**Edit quality** (all CLM edits in the 300-task evals, scored with the same sheet):
+
+| | edits | teacher: harmful | teacher: good | checker (no LLM): harmful |
+|---|---|---|---|---|
+| zero-shot CLM | 611 | 49.4% | 40.6% | 54.3% |
+| arm A step 25 | 622 | 42.6% | 46.0% | 50.2% |
+| **arm T step 50** | 1,803 | **16.0%** | **82.1%** | **33.8%** |
+
+- The teacher sheet uses DeepSeek with the earlier rubric (v2), not Tejas's training prompts. It is still the same model family as arm T's training teacher, so some of the drop could be judge-pleasing.
+- The string-matching checker shares nothing with training and agrees on the direction.
+- Yash's hand audit would settle it.
+
 **Caveats:**
 - More inference FLOPs at N=8 (928 vs 654 TF per episode), because episodes run longer instead of dying at the wall.
 - One seed per arm.
