@@ -274,7 +274,7 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
          run_name: str = "toy-rewrite", seed: int = 0, gpu_mem_util: float = 0.5, memory_gb: int = 32,
          micro_train: int = 1, micro_fwd: int = 2, resume: bool = False, snapshots: str = "",
          edit_reward: str = "formula", teacher_secret: str = "teachclm-teacher", compact_notice: bool = False,
-         max_hours: float = 0.0, answer_reward: str = "zero", teacher_backend: str = "sail"):
+         max_hours: float = 0.0, answer_reward: str = "zero", teacher_backend: str = "sail", cpu: int = 0):
     n_gpus = int(gpu.split(":")[1]) if ":" in gpu else 1
     mem1 = task in ("mem1", "mem1-edit")
     arm_t = task == "mem1-edit"
@@ -312,7 +312,7 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
         # steps survive). Cost ~ hours x the GPUs' hourly rate (~$20/h for 4 x H100).
         opts["timeout"] = int(max_hours * 3600)
         print(f"wall-clock cap: {max_hours} h")
-    fn = train.with_options(gpu=gpu, memory=memory_gb * 1024, cpu=16 if mem1 else 8, **opts)
+    fn = train.with_options(gpu=gpu, memory=memory_gb * 1024, cpu=cpu or (16 if mem1 else 8), **opts)
     result = fn.remote(a)
     print("ARM_A_RESULT", json.dumps(result))
     print("PASS" if result["PASS"] else "FAIL")
