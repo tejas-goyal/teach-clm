@@ -203,21 +203,36 @@ def train(a: dict) -> dict:
            "TEACHCLM_TEACHER_BACKEND": a.get("teacher_backend") or "sail",
            "TEACHCLM_RETRIEVER_URL": a.get("retriever_url") or "",
            "TEACHCLM_SANDBOX_BASE": "/var/tmp/teachclm"}
-    cmd = [PY, "-m", "teachclm.rl.stepwise_skyrl", *_overrides(a, data_dir)]
-    print(f"RUN ({n_rows} prompts):", " ".join(cmd), flush=True)
     t0 = time.time()
-    proc = subprocess.Popen(cmd, cwd=REPO_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, bufsize=1, env=env)
     lines, step_times, last_step_t = [], [], None
-    for line in proc.stdout:
-        print(line, end="", flush=True)
-        lines.append(line[:2000])
-        if "batch_num_seq:" in line:
-            now = time.time()
-            if last_step_t is not None:
-                step_times.append(round(now - last_step_t, 1))
-            last_step_t = now
-    rc = proc.wait()
+    # Ray's GCS has died mid-run twice (arm A step 28, arm T ablation step 7) with no memory or disk
+    # sign; when the trainer exits without finishing, clean up Ray and retry in this container,
+    # resuming from the latest checkpoint.
+    for attempt in range(int(a.get("max_attempts", 3))):
+        if attempt:
+            subprocess.run([f"{REPO_DIR}/.venv/bin/ray", "stop", "--force"], capture_output=True)
+            time.sleep(10)
+            ckpts.commit()
+            if os.path.exists(latest):
+                a["resume"] = True
+            print(f"RETRY {attempt}: trainer exited without finishing; resume={a.get('resume')}", flush=True)
+        cmd = [PY, "-m", "teachclm.rl.stepwise_skyrl", *_overrides(a, data_dir)]
+        print(f"RUN ({n_rows} prompts):", " ".join(cmd), flush=True)
+        proc = subprocess.Popen(cmd, cwd=REPO_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1, env=env)
+        done_this = False
+        for line in proc.stdout:
+            print(line, end="", flush=True)
+            lines.append(line[:2000])
+            done_this = done_this or "Training done!" in line
+            if "batch_num_seq:" in line:
+                now = time.time()
+                if last_step_t is not None:
+                    step_times.append(round(now - last_step_t, 1))
+                last_step_t = now
+        rc = proc.wait()
+        if rc == 0 or done_this:
+            break
     stop.set()
     ckpts.commit()
     log = "".join(lines)
