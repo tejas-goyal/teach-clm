@@ -1,7 +1,7 @@
 # Yash's part of teach-clm: infra + baselines + arm A + analysis
 
-## CLEANUP (must do after arm T is done)
-- Delete Yash's SAIL key from Tejas's shared lab workspace: `MODAL_PROFILE=teel-lab-ace-ai uvx modal secret delete teachclm-teacher-yash` (created Nov 29 ~17:30 for arm T on MEM1).
+## CLEANUP (DONE Mon Nov 30 ~3:40 AM: secret deleted and confirmed gone)
+- ~~Delete Yash's SAIL key from Tejas's shared lab workspace: `MODAL_PROFILE=teel-lab-ace-ai uvx modal secret delete teachclm-teacher-yash` (created Nov 29 ~17:30 for arm T on MEM1).~~
 
 ## HEADLINE (Mon Nov 30, ~1:50 AM): arm T beats arm A at N=8, compute-matched
 
