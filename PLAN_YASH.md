@@ -16,6 +16,9 @@
   - `armt-mem1-yash-ansem`: answer replies score 1 if correct (Tejas's BCP rule). Ablation.
 - **Command:** `MODAL_PROFILE=teel-lab-ace-ai uv run modal run --detach infra/train_arm_a.py --task mem1-edit --model Qwen/Qwen3.5-9B --gpu H100:4 --steps 100 --batch 16 --n-samples 8 --run-name <name> --memory-gb 384 --ckpt-every 10 --snapshots data/mem1/snapshots_mem1_all.jsonl --edit-reward teachclm.teacher.mem1:reward --teacher-secret teachclm-teacher-yash --teacher-backend sail --answer-reward {zero|em} --max-hours 6.5`
 - **Checkpoints:** Tejas's workspace, volume `teachclm-ckpts:/arm-t/<run>/export/global_step_N/policy`.
+- **GPU queue incident (8:55-9:35 PM):** both runs were launched together, and the workspace's GPU limit only had room for one (Tejas's BCP jobs hold ~6 GPUs). The ablation got the GPUs and main was queued. I stopped the ablation (8 steps lost, with Yash's OK); main started at ~9:35 PM; the ablation was re-queued after main had its GPUs.
+  - **Lesson:** on a shared workspace, launch the second run only after the first is training.
+- **Compute-matched comparison:** arm A trained 3.25 h (sum of its 25 step times, 4 x H100). The headline arm T checkpoint is the one nearest 3.25 h of arm T step time; the final checkpoint is reported as "more training".
 - **Evals:** copy the adapter to Yash's volume, then `run_eval` + `compare.py` on the same 300 tasks.
   - main: the compute-matched checkpoint (~3.5 h, same as arm A) + the final one;
   - ansem: final only.
