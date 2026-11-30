@@ -18,6 +18,7 @@
 - **Checkpoints:** Tejas's workspace, volume `teachclm-ckpts:/arm-t/<run>/export/global_step_N/policy`.
 - **GPU queue incident (8:55-9:35 PM):** both runs were launched together, and the workspace's GPU limit only had room for one (Tejas's BCP jobs hold ~6 GPUs). The ablation got the GPUs and main was queued. I stopped the ablation (8 steps lost, with Yash's OK); main started at ~9:35 PM; the ablation was re-queued after main had its GPUs.
   - **Lesson:** on a shared workspace, launch the second run only after the first is training.
+- **Ablation dropped for tonight:** `armt-mem1-yash-ansem` crashed 4 times, each within 1-8 steps, with Ray's GCS dying ("Failed to connect to GCS within 60 seconds"). Memory was flat (~205 of 384 GB), and 32 CPUs didn't help. Retrying inside the same container fails at startup (leftover processes: "VLLMRouter exited"), so only a fresh-container relaunch with `--resume` recovers. The main run had 0 crashes in its first 30+ steps on the same code. Not diagnosed; possibly host-specific.
 - **Compute-matched comparison:** arm A trained 3.25 h (sum of its 25 step times, 4 x H100). The headline arm T checkpoint is the one nearest 3.25 h of arm T step time; the final checkpoint is reported as "more training".
 - **Evals:** copy the adapter to Yash's volume, then `run_eval` + `compare.py` on the same 300 tasks.
   - main: the compute-matched checkpoint (~3.5 h, same as arm A) + the final one;
