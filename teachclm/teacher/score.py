@@ -35,7 +35,13 @@ from typing import Any, Sequence
 from teachclm.teacher.needs import contains, normalize
 
 MODEL = "claude-sonnet-5-5"
+FIREWORKS = "accounts/fireworks/"                         # model ids with this prefix are served by Fireworks
+FIREWORKS_URL = "https://api.fireworks.ai/inference/v1"
+DEEPSEEK = FIREWORKS + "models/deepseek-v4p1-flash-1017"       # the teacher for training (dated snapshot)
 COMFORTABLE = 2            # room for this many typical observations is enough; more earns nothing
+DUE = 0.5                  # an edit can earn space credit once the context is past this share of the budget
+SIZE_FULL, SIZE_ZERO = 0.15, 0.30    # rule v4: full size credit if the edit costs at most this share of the budget, none from this share
+WORK_WEIGHT = 0.25         # rule v4: the record of work already done counts like one ordinary fact
 POINTER_CREDIT = 0.5       # a fact that survives only as a document id
 ANSWER_WEIGHT, FACT_WEIGHT = 1.0, 0.25
 
@@ -59,6 +65,23 @@ Rules: one claim per fact, in one short sentence. Leave out incidental detail th
 does not depend on. Only list a fact if the context actually states it; do not list facts that are \
 merely in the gold data. Give the id of the document it comes from when the context shows one, \
 else an empty string. At most 8 facts; an empty list if the context holds none. {_DATA_RULE}"""
+
+# Prototype (reward options, 30 Nov): what the context records of the agent's own work, listed
+# without the gold data, as a dataset-independent replacement for a per-dataset record check.
+WORK_SYSTEM = f"""You prepare a checklist for grading how an agent manages its working context.
+
+You are given the agent's context (tool results, documents it read, its own notes). List the work \
+it records that the agent would otherwise have to repeat:
+- each search or action it has already tried, with what came of it in a few words;
+- each candidate or hypothesis it has already ruled out, with the reason.
+Rules: one item per search, action or ruled-out candidate, in one short sentence. Only list what \
+the context actually shows was done. At most 12 items; if the context shows more, choose them \
+spread evenly from the oldest to the newest rather than only the latest. An empty list if the \
+context shows none. {_DATA_RULE}"""
+
+_WORK = {"type": "object", "properties": {"items": {"type": "array", "items": {
+    "type": "object", "properties": {"item": {"type": "string"}}, "required": ["item"], "additionalProperties": False}}},
+    "required": ["items"], "additionalProperties": False}
 
 RETENTION_SYSTEM = f"""You grade an edit an agent made to its working context: are the facts the \
 task needs still there, and still right?
@@ -141,12 +164,26 @@ def room(tokens: int, budget: int, observation: int) -> float:
 
 
 def space_value(tokens_before: int, tokens_after: int, budget: int, observation: int) -> float:
-    """1.0 if the reply took the room from below comfortable to comfortable; 0.5 if it bought at
-    least one observation of room but not comfort; 0.0 if it bought less, or there was room already."""
+    """1.0 if the reply left comfortable room; 0.5 if it bought at least one observation of room
+    but not comfort; 0.0 if it bought less, or no edit was due yet. An edit is due once the context
+    is past half the budget: the task brief's target, and the earliest the harness's urgent
+    reminder can fire."""
     before, after = room(tokens_before, budget, observation), room(tokens_after, budget, observation)
-    if before >= COMFORTABLE or after - before < 1:
+    if tokens_before <= DUE * budget or after - before < 1:
         return 0.0
     return 1.0 if after >= COMFORTABLE else 0.5
+
+
+def size_value(tokens_before: int, tokens_after: int, reply_tokens: int, budget: int, observation: int,
+               full: float = SIZE_FULL, zero: float = SIZE_ZERO) -> float:
+    """Rule v4, in place of `space_value`: what the edit costs is charged, not just whether it
+    freed enough. The cost is the context it leaves plus the tokens of the reply that wrote it.
+    1.0 if the cost is at most `full` of the budget, 0.0 from `zero` of the budget, linear between.
+    0.0 as before if no edit was due yet or it freed less than one observation."""
+    if tokens_before <= DUE * budget or tokens_before - tokens_after < observation:
+        return 0.0
+    cost = tokens_after + reply_tokens
+    return min(1.0, max(0.0, (zero * budget - cost) / ((zero - full) * budget)))
 
 
 def retention_value(facts: list[dict[str, Any]], statuses: dict[int, str],
@@ -180,9 +217,15 @@ class Teacher:
     `cache_path` is given, so a rerun of the same check costs nothing."""
 
     def __init__(self, api_key: str, model: str = MODEL, parallel: int = 6, cache_path: str | None = None):
-        import anthropic
+        self.fireworks = model.startswith(FIREWORKS)       # a model id from Fireworks, else a Claude model
+        if self.fireworks:
+            import openai
 
-        self.client = anthropic.AsyncAnthropic(api_key=api_key, max_retries=8, timeout=600)
+            self.client = openai.AsyncOpenAI(base_url=FIREWORKS_URL, api_key=api_key, max_retries=8, timeout=600)
+        else:
+            import anthropic
+
+            self.client = anthropic.AsyncAnthropic(api_key=api_key, max_retries=8, timeout=600)
         self.model = model
         self.limit = asyncio.Semaphore(parallel)
         self.cache_path = cache_path
@@ -203,17 +246,29 @@ class Teacher:
         key = hashlib.sha256(json.dumps([self.model, instructions, shared, question, salt]).encode()).hexdigest()
         if key in self.cache:
             return self.cache[key]
+        ask = f"<instructions>\n{instructions}\n</instructions>\n\n{question}"
+        async with self.limit:
+            answer = await (self._fireworks if self.fireworks else self._claude)(shared, ask, schema)
+        if answer is None:
+            self.usage["refusals"] += 1
+            return None
+        self.cache[key] = answer
+        if self.cache_path:
+            with open(self.cache_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps([key, answer]) + "\n")
+        return answer
+
+    async def _claude(self, shared: str | None, ask: str, schema: dict[str, Any]) -> dict[str, Any] | None:
         content: list[dict[str, Any]] = []
         if shared:
             content.append({"type": "text", "text": shared, "cache_control": {"type": "ephemeral"}})
-        content.append({"type": "text", "text": f"<instructions>\n{instructions}\n</instructions>\n\n{question}"})
-        async with self.limit:
-            reply = await self.client.beta.messages.create(
-                model=self.model, max_tokens=4000,
-                betas=["server-side-fallback-2026-07-01"], fallbacks="default",
-                output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}},
-                system=COMMON_SYSTEM,
-                messages=[{"role": "user", "content": content}])
+        content.append({"type": "text", "text": ask})
+        reply = await self.client.beta.messages.create(
+            model=self.model, max_tokens=4000,
+            betas=["server-side-fallback-2026-07-01"], fallbacks="default",
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}},
+            system=COMMON_SYSTEM,
+            messages=[{"role": "user", "content": content}])
         usage = reply.usage
         self.usage["calls"] += 1
         self.usage["input"] += usage.input_tokens or 0
@@ -221,14 +276,29 @@ class Teacher:
         self.usage["cache_write"] += getattr(usage, "cache_creation_input_tokens", 0) or 0
         self.usage["output"] += usage.output_tokens or 0
         if reply.stop_reason == "refusal":
-            self.usage["refusals"] += 1
             return None
-        answer = json.loads(next(block.text for block in reply.content if block.type == "text"))
-        self.cache[key] = answer
-        if self.cache_path:
-            with open(self.cache_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps([key, answer]) + "\n")
-        return answer
+        return json.loads(next(block.text for block in reply.content if block.type == "text"))
+
+    async def _fireworks(self, shared: str | None, ask: str, schema: dict[str, Any]) -> dict[str, Any] | None:
+        """The same request through Fireworks' OpenAI-style endpoint. The shared material still goes
+        first, so the provider's own prefix cache can reuse it. A reply that is cut off or is not
+        the JSON asked for counts as no verdict."""
+        reply = await self.client.chat.completions.create(
+            model=self.model, max_tokens=8000, temperature=0,
+            response_format={"type": "json_schema", "json_schema": {"name": "answer", "schema": schema, "strict": True}},
+            messages=[{"role": "system", "content": COMMON_SYSTEM},
+                      {"role": "user", "content": f"{shared}\n\n{ask}" if shared else ask}])
+        usage = reply.usage
+        details = getattr(usage, "prompt_tokens_details", None)
+        self.usage["calls"] += 1
+        self.usage["input"] += usage.prompt_tokens or 0
+        self.usage["cache_read"] += getattr(details, "cached_tokens", 0) or 0
+        self.usage["output"] += usage.completion_tokens or 0
+        try:
+            answer = json.loads(reply.choices[0].message.content or "")
+        except ValueError:
+            return None
+        return answer if isinstance(answer, dict) else None
 
     # ------------------------------------------------------------ the graders
 
@@ -237,6 +307,14 @@ class Teacher:
         answer = await self._ask(FACTS_SYSTEM, shared, f"<gold>\n{oracle}\n</gold>\n\nList the needed facts present in the context (context_before).",
                                  _FACTS, salt)
         return (answer or {"facts": []})["facts"][:8]
+
+    async def work_done(self, before: str, salt: str = "") -> list[dict[str, Any]]:
+        """Prototype: the work the context records (tried searches and actions, ruled-out
+        candidates), in the shape `retention` takes. No gold data is used."""
+        shared = f"<context_before>\n{before}\n</context_before>"
+        answer = await self._ask(WORK_SYSTEM, shared, "List the work already done that the context (context_before) records.",
+                                 _WORK, salt)
+        return [{"fact": i["item"], "is_answer": False, "docid": ""} for i in (answer or {"items": []})["items"][:12]]
 
     async def retention(self, facts: list[dict[str, Any]], after: str, task: str, salt: str = "") -> dict[str, Any] | None:
         """The status of every needed fact after the edit, and the answer the context after
@@ -268,19 +346,32 @@ class Teacher:
 
     async def score_edit(self, facts: list[dict[str, Any]], before: str, after: str, added: list[str], *, task: str,
                          tokens_before: int, tokens_after: int, budget: int, observation: int,
-                         checks: Sequence[dict[str, Any] | None] = (), audit: bool = False, salt: str = "") -> Score:
+                         checks: Sequence[dict[str, Any] | None] = (), audit: bool = False, salt: str = "",
+                         work: list[dict[str, Any]] | None = None, reply_tokens: int = 0) -> Score:
         """An applied edit. `facts` comes from `needed_facts` on the same `before`. An edit that
-        buys no room scores 0 without a model call."""
-        space = space_value(tokens_before, tokens_after, budget, observation)
+        buys no room scores 0 without a model call.
+
+        With `work` (from `work_done` on the same `before`) the edit is scored under rule v4: the
+        first factor is `size_value` (the context left plus `reply_tokens` is charged), and the share
+        of the work list still stated joins the retention average at WORK_WEIGHT."""
+        v4 = work is not None
+        space = (size_value(tokens_before, tokens_after, reply_tokens, budget, observation) if v4
+                 else space_value(tokens_before, tokens_after, budget, observation))
         checks = [c for c in checks if c]
-        details: dict[str, Any] = {"facts": facts, "checks": checks, "tokens": [tokens_before, tokens_after, budget, observation]}
+        details: dict[str, Any] = {"facts": facts, "checks": checks, "tokens": [tokens_before, tokens_after, budget, observation],
+                                   "rule": "v4" if v4 else "v3", "reply_tokens": reply_tokens}
         if space == 0:
             return Score("edit", 0.0, space, details=details)
-        answer, details["audit"] = await asyncio.gather(
+        answer, details["audit"], kept = await asyncio.gather(
             self.retention(facts, after, task, salt),
-            self.audit(before, added, salt) if audit else asyncio.sleep(0))
-        if answer is None:
+            self.audit(before, added, salt) if audit else asyncio.sleep(0),
+            self.retention(work, after, task, salt) if work else asyncio.sleep(0))
+        if answer is None or (work and kept is None):
             return Score("no verdict", None, space, details=details)
+        if work:
+            held = [RETENTION_LEVELS.get(item["status"], 0.0) for item in kept["facts"]]
+            checks.append({"name": "work", "weight": WORK_WEIGHT, "share": sum(held) / max(len(work), 1), "of": len(work)})
+            details["work"] = {"items": [w["fact"] for w in work], "statuses": [item["status"] for item in kept["facts"]]}
         details["retention"] = answer
         statuses = {item["number"]: item["status"] for item in answer["facts"]}
         misstated = [n for n, status in statuses.items() if status == "misstated"]

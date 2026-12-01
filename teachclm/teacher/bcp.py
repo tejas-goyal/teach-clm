@@ -86,6 +86,16 @@ def _plain(text: str) -> str:
     return re.sub(r"\s+", " ", normalize(text).translate(_MARKS)).strip()
 
 
+def queries_kept(before: str, after: str, commands: tuple[str, ...] | list[str] = ()) -> dict | None:
+    """Prototype: like `trail`, but the searches only: of the queries the context before still
+    listed, the share the context after still lists. None when it listed none."""
+    source = before + "\n" + "\n".join(commands)
+    queries = {q for q in (_plain(m.group(2) or m.group(3)) for m in _QUERY.finditer(source)) if len(q) >= 4}
+    plain_before, plain_after = _plain(before), _plain(after)
+    listed = [q in plain_after for q in queries if q in plain_before]
+    return {"name": "queries", "share": sum(listed) / len(listed), "of": len(listed)} if listed else None
+
+
 def trail(before: str, after: str, commands: tuple[str, ...] | list[str] = ()) -> dict | None:
     """The agent's own trail, as a check for the scorer: of the searches and opened documents the
     context before still listed, the share the context after still lists. A search is listed when

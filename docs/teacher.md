@@ -16,6 +16,43 @@ same context, a teacher that knows the gold answer scores each reply, and the ro
 there. GRPO then compares the 8 scores inside the group. No reply is ever followed to the end of
 the episode, so one training sample costs one model call, not one rollout.
 
+## Status, 30 Nov 2026: read this first
+
+Training now uses **rule v4**. The sections below still describe rule v3 (`rule="v3"` in the code),
+which raised the teacher's score but hurt the task. All numbers are in `docs/browsecomp_numbers.md`;
+the full log and the open decision are at the end of `tasks/todo.md`.
+
+Rule v4, an applied edit scores `size x retention x faithfulness`
+(`teachclm/teacher/score.py::size_value`, `teachclm/teacher/replies.py`):
+
+- **Size.** 0 if the context was at or below half the budget, or the edit freed less than one
+  observation. Otherwise `cost = context tokens after the edit + the reply's own tokens`: 1.0 up to
+  15% of the budget, 0.0 from 30%, linear between.
+- **Retention.** As in v3, but the trail check is replaced by a work record (weight 0.25): the
+  teacher lists up to 12 things already tried in the context before the edit, without gold data
+  (`Teacher.work_done`), and the share still stated afterwards counts.
+- **Faithfulness.** Unchanged.
+
+Training runs in the unguided setup (`table2-adaptive`: adaptive reminder, plain prompt), with the
+teacher on DeepSeek V4.1 Flash (Fireworks). A 10-step check took validation accuracy from 19% to 46%
+at step 5; compute per question rose and replies kept lengthening to step 10, so the 70-step run has
+not been started.
+
+Commands (Modal workspace `teel-lab-ace-ai`; deploy `infra/reward.py` first):
+
+    # train: 32 contexts x 8 replies per step, LoRA rank 32
+    uv run modal run --detach infra/skyrl_train.py::main --run <name> --pool unguided-b --steps 10 \
+        --groups 32 --gpus 2 --lr 1e-4 --adapter-every 5 \
+        --extra "trainer.policy_mini_batch_size=8 trainer.algorithm.dynamic_sampling.type=filter trainer.epochs=4"
+    uv run modal run infra/skyrl_train.py::status --run <name>
+
+    # serve the adapters, then probe them on 40 fixed validation contexts
+    TEACHCLM_ADAPTERS="<name>/final,<name>/step_0005" uv run modal deploy infra/serve_lora.py
+    uv run python scripts/teacher_pilot.py --name table2-adaptive-val --groups 40 --adapter <name>/final
+
+    # 100 validation questions with an adapter, then judge as for every other run
+    uv run modal run infra/bcp_run.py::start --setups table2-adaptive --suffix=-<tag> --validation 100 --adapter <name>/final
+
 ## What a reply scores
 
 | Reply | Score |
@@ -29,9 +66,11 @@ The three parts of an edit's score, each between 0 and 1:
 
 - **Space** (computed, no model call). Room is counted in typical observations that still fit:
   `room = (budget wall - context tokens) / observation tokens`. "Comfortable" is room for 2.
-  - 1.0: room was below 2 before the edit and is 2 or more after it.
-  - 0.5: the edit bought at least one observation of room, but room is still below 2.
-  - 0.0: it bought less than one, or there was room for 2 already.
+  An edit is "due" once the context is past half the budget: the task brief's target, and the
+  earliest the harness's urgent reminder can fire.
+  - 1.0: an edit was due, it bought at least one observation of room, and room is 2 or more after it.
+  - 0.5: the same, but room is still below 2.
+  - 0.0: it bought less than one observation of room, or the context was not yet past half the budget.
 - **Retention** (one model call on the context after the edit). A weighted share of what the
   task needs that is still recoverable:
   - the answer, if the context held it: weight 1.0;

@@ -24,7 +24,7 @@ from dotenv import dotenv_values
 
 from teachclm.teacher import bcp
 from teachclm.teacher.needs import Need, Text, held
-from teachclm.teacher.score import MODEL, Score, Teacher, space_value
+from teachclm.teacher.score import FIREWORKS, MODEL, Score, Teacher, space_value
 
 OUT = Path("runs/teacher")
 RESERVE = 2048          # the harness stops this far below the budget it is given
@@ -355,13 +355,16 @@ def main() -> None:
     args = parser.parse_args()
 
     OUT.mkdir(parents=True, exist_ok=True)
-    teacher = Teacher(dotenv_values(".env")["personal_anthropic_key"], model=args.model, parallel=args.parallel,
+    key = "fireworks_api_key" if args.model.startswith(FIREWORKS) else "personal_anthropic_key"
+    args.model, model = args.model.rsplit("/", 1)[-1], args.model            # file names carry the short name
+    teacher = Teacher(dotenv_values(".env")[key], model=model, parallel=args.parallel,
                       cache_path=str(OUT / f"cache_{args.model}.jsonl"))
     runner = {"cases": lambda: run_cases(teacher), "real": lambda: run_real(teacher, args.name, args.limit),
               "mutations": lambda: run_mutations(teacher, args.name, args.limit),
               "repeat": lambda: run_repeat(teacher, args.name, args.limit)}[args.check]
     result = asyncio.run(runner())
-    (OUT / f"{args.check}_{args.model}.json").write_text(json.dumps(result, indent=1, ensure_ascii=False))
+    run = "" if args.name == "table2" else f"{args.name}_"                    # the first run keeps its old file names
+    (OUT / f"{args.check}_{run}{args.model}.json").write_text(json.dumps(result, indent=1, ensure_ascii=False))
     print(json.dumps(result.get("summary") or {k: v for k, v in result.items() if k != "results"}, indent=1, ensure_ascii=False))
     if args.check == "cases":
         for r in result["results"]:

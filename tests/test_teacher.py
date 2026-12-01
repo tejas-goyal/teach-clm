@@ -1,3 +1,5 @@
+import pytest
+
 """The teacher's needs: spellings, matching, document-id mentions."""
 
 from teachclm.teacher import bcp
@@ -64,7 +66,8 @@ def test_space_is_computed_from_room_in_observations():
     assert space_value(25000, 16000, budget, observation) == 1.0      # 0.3 -> 2.1 observations of room
     assert space_value(25000, 19000, budget, observation) == 0.5      # 0.3 -> 1.5: more room, not comfortable
     assert space_value(25000, 21000, budget, observation) == 0.0      # bought less than one observation
-    assert space_value(15000, 3000, budget, observation) == 0.0       # there was room already
+    assert space_value(15000, 3000, budget, observation) == 1.0       # past half the budget: an edit was due
+    assert space_value(12000, 3000, budget, observation) == 0.0       # under half: no edit was due yet
     assert space_value(25000, 26000, budget, observation) == 0.0      # grew
 
 
@@ -93,3 +96,25 @@ def test_trail_counts_searches_and_opened_documents_still_listed():
     earlier = ['bcp_search "harbour authority report"', 'bcp_search "never noted anywhere"', "bcp_get_document 7290"]
     noted = before + "Earlier: harbour authority report (nothing). Read document 7290.\n"
     assert bcp.trail(noted, kept, earlier)["of"] == 5 and bcp.trail(noted, kept, earlier)["share"] == 3 / 5
+
+
+def test_a_reply_that_overwrites_the_context_file_with_cat_is_an_edit_command():
+    from teachclm.teacher.replies import kind_of
+    f = "/tmp/.live_ctx/LIVE_CTX_MAIN.txt"
+    assert kind_of(f"cat > {f} <<'EOF'\n[[CTX_TURN 1 role=user]]\nNOTE. Facts so far: ...\nEOF") == "edit command"
+    assert kind_of(f"python3 - <<'PY'\nopen('{f}', 'w').write('note')\nPY") == "edit command"
+    assert kind_of(f"cat {f} | head -100") == "other"                  # a plain read
+    assert kind_of(f"cat {f} > /tmp/copy.txt") == "edit command"       # redirection: let the run decide
+    assert kind_of('bcp_search "harbour master 1971"') == "search"
+    assert kind_of("") == "no command"
+
+
+def test_size_charges_what_the_edit_leaves_and_what_the_reply_cost():
+    from teachclm.teacher.score import size_value
+    budget, observation = 26624, 5000            # full credit up to 15% of the budget (3,994), none from 30% (7,987)
+    assert size_value(20000, 2500, 800, budget, observation) == 1.0       # 3,300 tokens in all
+    assert size_value(20000, 2500, 3500, budget, observation) == pytest.approx(0.498, abs=0.01)   # a long reply is charged
+    assert size_value(20000, 9000, 600, budget, observation) == 0.0       # a third of the budget left behind
+    assert size_value(12000, 2000, 500, budget, observation) == 0.0       # under half the budget: no edit was due
+    assert size_value(20000, 16000, 500, budget, observation) == 0.0      # freed less than one observation
+

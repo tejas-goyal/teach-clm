@@ -52,8 +52,10 @@ def _questions(rows: list[dict]):
 
 @app.function(image=image, volumes={RUNS: runs}, secrets=SECRETS, timeout=8 * 60 * MINUTES, cpu=4, memory=8192,
               retries=modal.Retries(max_retries=2, initial_delay=10.0), max_containers=16)
-async def episodes(name: str, setup: str, rows: list[dict], api_base: str, search_url: str, parallel: int) -> dict:
-    """Run `rows` (question ids and texts, no answers) under /runs/<name>; skips finished ones."""
+async def episodes(name: str, setup: str, rows: list[dict], api_base: str, search_url: str, parallel: int,
+                   model: str = "openai/qwen35-9b") -> dict:
+    """Run `rows` (question ids and texts, no answers) under /runs/<name>; skips finished ones.
+    `model` is the name the server at `api_base` serves: the base model, or a trained adapter."""
     from teachclm.tasks import browsecomp
 
     os.environ["OPENAI_API_KEY"] = os.environ["TEACHCLM_API_KEY"]      # what litellm sends to our server
@@ -67,7 +69,7 @@ async def episodes(name: str, setup: str, rows: list[dict], api_base: str, searc
 
     try:
         return await browsecomp.run_many(
-            _questions(rows), Path(RUNS) / name, setup=setup, model="openai/qwen35-9b", api_base=api_base,
+            _questions(rows), Path(RUNS) / name, setup=setup, model=model, api_base=api_base,
             tool_env={"BCP_URL": search_url, "BCP_TOOL_KEY": os.environ["BCP_TOOL_KEY"]},
             parallel=parallel, after_each=saved)
     finally:
@@ -124,18 +126,34 @@ def _local_rows(limit: int = 0, answers: bool = False) -> list[dict]:
 
 
 @app.local_entrypoint()
-def start(setups: str = "table2,figure17", limit: int = 0, containers: int = 6, parallel: int = 12, suffix: str = ""):
+def start(setups: str = "table2,figure17", limit: int = 0, containers: int = 6, parallel: int = 12, suffix: str = "",
+          heldout: bool = False, train: int = 0, skip: int = 0, validation: int = 0, adapter: str = ""):
     """Hand the runs to the deployed app and return; they continue without this machine.
-    `containers` x `parallel` episodes run at once per setup."""
+    `containers` x `parallel` episodes run at once per setup. `--heldout` runs only the 200
+    held-out questions; `--train N` the training questions `--skip`..N in file order (validation
+    questions are not among them); `--validation N` the first N validation questions.
+    `--adapter <run>/<step>` evaluates a trained adapter served by infra/serve_lora.py."""
     deployed = modal.Function.from_name("teachclm-bcp-run", "episodes")
-    api_base = modal.Function.from_name("teachclm-vllm", "serve").get_web_url() + "/v1"
+    server = "teachclm-vllm-lora" if adapter else "teachclm-vllm"
+    model = "openai/" + (adapter.replace("/", "-") if adapter else "qwen35-9b")
+    api_base = modal.Function.from_name(server, "serve").get_web_url() + "/v1"
     search_url = modal.Cls.from_name("teachclm-bcp-retriever", "Retriever")().web.get_web_url()
     rows = _local_rows(limit)
+    if heldout:
+        kept = set(json.loads(Path("teachclm/tasks/bcp_split.json").read_text())["eval"])
+        rows = [r for r in rows if str(r["query_id"]) in kept]
+    split = json.loads(Path("teachclm/tasks/bcp_split.json").read_text())
+    if train:
+        apart = set(split["eval"]) | set(split["validation"])
+        rows = [r for r in rows if str(r["query_id"]) not in apart][skip:train]
+    if validation:
+        kept = set(split["validation"][:validation])
+        rows = [r for r in rows if str(r["query_id"]) in kept]
     for setup in setups.split(","):
         shards = [rows[i::containers] for i in range(containers)]
         for shard in shards:
             if shard:
-                deployed.spawn(setup + suffix, setup, shard, api_base, search_url, parallel)
+                deployed.spawn(setup + suffix, setup, shard, api_base, search_url, parallel, model)
         print(f"{setup + suffix}: {len(rows)} questions in {len([s for s in shards if s])} containers, {parallel} at once each")
 
 

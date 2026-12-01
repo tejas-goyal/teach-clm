@@ -121,3 +121,28 @@ def test_deepsearchqa_rubric_prompt_and_parsing():
     assert bcp.parse_dsqa(extra) == {"correct": True, "strict": False}        # trailing comma tolerated
     assert bcp.parse_dsqa(wrong) == {"correct": False, "strict": False}
     assert bcp.parse_dsqa("NULL") == {"correct": None, "strict": None}
+
+
+def test_guided_setups_add_context_advice_with_the_enforced_budget():
+    question = bcp.Question("7", "Who founded the observatory?", "GOLD-ANSWER")
+    plain, guided = bcp.brief(question, "table2-adaptive"), bcp.brief(question, "table2-adaptive-guided")
+    assert "compact early" not in plain and plain == bcp.brief(question)
+    assert guided.startswith(plain) and "[context: ~X/26624 tokens]" in guided and "~13000 tokens" in guided
+    assert "{" + "limit}" not in guided and "GOLD-ANSWER" not in guided
+    assert bcp.settings("table2-adaptive")["persistent_nudge_ratio"] == "adaptive"
+    assert bcp.settings("table2-guided")["persistent_nudge_ratio"] == 0.9
+    assert len(bcp.held_out()) == 200
+
+
+def test_editor_sees_the_pinned_turns_the_context_file_and_the_reminder():
+    from teachclm.agent import editor
+    messages = [{"role": "system", "content": "SYSTEM"}, {"role": "user", "content": "TASK"},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {
+                    "name": "bash", "arguments": json.dumps({"command": "bcp_search x"})}}]},
+                {"role": "tool", "tool_call_id": "c1", "content": "[1] docid: 11"},
+                {"role": "user", "content": editor.URGENT + ": compact now"}]
+    assert editor.wants_edit(messages) and not editor.wants_edit(messages[:-1])
+    system, user = editor.editor_messages(messages, protect=2)
+    assert system["content"].startswith("SYSTEM") and "standing in for the agent" in system["content"]
+    assert user["content"].startswith("TASK") and "[1] docid: 11" in user["content"] and "bcp_search x" in user["content"]
+    assert user["content"].rstrip().endswith("compact now") and "SYSTEM" not in user["content"]

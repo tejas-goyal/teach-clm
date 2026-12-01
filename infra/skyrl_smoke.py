@@ -44,8 +44,10 @@ N_SAMPLES = 4
 MAX_TURNS = 3
 
 
-def _overrides(model: str, steps: int, data_dir: str) -> list[str]:
-    return [
+def _overrides(model: str, steps: int, data_dir: str, max_model_len: int = 0) -> list[str]:
+    # The engine reserves cache for the model's whole window unless capped; the 9B's is 262,144 tokens.
+    cap = [f"generator.inference_engine.engine_init_kwargs.max_model_len={max_model_len}"] if max_model_len else []
+    return cap + [
         f"data.train_data=['{data_dir}/train.parquet']",
         f"data.val_data=['{data_dir}/validation.parquet']",
         "environment.env_class=gsm8k_multi_turn",
@@ -110,7 +112,7 @@ def _overrides(model: str, steps: int, data_dir: str) -> list[str]:
     volumes={"/root/.cache/huggingface": hf_cache},
     max_containers=1,
 )
-def smoke(model: str, steps: int) -> dict:
+def smoke(model: str, steps: int, max_model_len: int = 0) -> dict:
     import glob
     import os
     import re
@@ -128,7 +130,7 @@ def smoke(model: str, steps: int) -> dict:
         check=True,
     )
 
-    cmd = [PY, "-m", "skyrl.train.entrypoints.main_base", *_overrides(model, steps, data_dir)]
+    cmd = [PY, "-m", "skyrl.train.entrypoints.main_base", *_overrides(model, steps, data_dir, max_model_len)]
     print("RUN:", " ".join(cmd), flush=True)
     t0 = time.time()
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=env)
@@ -170,7 +172,7 @@ def smoke(model: str, steps: int) -> dict:
 
 
 @app.local_entrypoint()
-def main(model: str = "Qwen/Qwen3.5-0.8B", steps: int = 3):
-    result = smoke.remote(model, steps)
+def main(model: str = "Qwen/Qwen3.5-0.8B", steps: int = 3, gpu: str = GPU, max_model_len: int = 0):
+    result = smoke.with_options(gpu=gpu).remote(model, steps, max_model_len)
     print("SMOKE_RESULT", result)
     print("PASS" if result["PASS"] else "FAIL")

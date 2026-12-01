@@ -243,8 +243,17 @@ def check(requests: list[dict], deployed_url: str, hold_minutes: int = 0):
                     "temperature": 0, "max_tokens": 4096, "chat_template_kwargs": {"enable_thinking": True},
                     "return_token_ids": True}
             ours = _post(f"{deployed_url}/v1/chat/completions", chat, key)
-            theirs = _post(f"{local}/v1/chat/completions", chat)
+            theirs = _post(f"{local}/v1/chat/completions", {**chat, "logprobs": True})
             row["chat_deployed"], row["chat_skyrl"] = _shape(ours), _shape(theirs)
+            if "error" not in theirs:      # training needs every sampled token, reasoning included, with its log-probability
+                choice = theirs["choices"][0]
+                sampled = choice.get("token_ids") or []
+                text = _post(f"{local}/detokenize", {"model": SERVED_NAME, "tokens": sampled}).get("prompt") or ""
+                row["chat_reply_ids"] = {
+                    "n_ids": len(sampled), "completion_tokens": theirs["usage"]["completion_tokens"],
+                    "n_logprobs": len((choice.get("logprobs") or {}).get("content") or []),
+                    "ids_hold_reasoning": bool(row["chat_skyrl"]["reasoning"]) and row["chat_skyrl"]["reasoning"].strip()[:40] in text,
+                    "ids_close_think": "</think>" in text, "ids_hold_tool_call": "<tool_call>" in text}
             a, b, ids = ours.get("prompt_token_ids"), theirs.get("prompt_token_ids"), hf["ids"][i]
             row["hf_error"] = hf["errors"][i]
             row["n_deployed"], row["n_skyrl_server"], row["n_hf"] = (len(x) if x else None for x in (a, b, ids))
@@ -261,7 +270,7 @@ def check(requests: list[dict], deployed_url: str, hold_minutes: int = 0):
             if ids:   # the generator's path: token ids in, raw text out
                 raw = _post(f"{local}/v1/completions", {
                     "model": SERVED_NAME, "prompt": ids, "temperature": 0, "max_tokens": 4096,
-                    "skip_special_tokens": False})
+                    "skip_special_tokens": False, "return_token_ids": True, "logprobs": 1})
                 if "error" in raw:
                     row["raw"] = {"error": raw["error"]}
                 else:
@@ -275,6 +284,8 @@ def check(requests: list[dict], deployed_url: str, hold_minutes: int = 0):
                         "closes_think": "</think>" in text,
                         "has_tool_call": call is not None,
                         "command_equals_chat": bool(call) and call.group(1) == row["chat_skyrl"].get("command"),
+                        "n_ids": len(raw["choices"][0].get("token_ids") or []),
+                        "n_logprobs": len((raw["choices"][0].get("logprobs") or {}).get("token_logprobs") or []),
                         "text": text,
                     }
             return row
@@ -309,6 +320,20 @@ def _on_the_wire(message: dict) -> dict:
     return {k: v for k, v in message.items() if v is not None}
 
 
+def bcp_requests(run: str, episodes: int = 6, per_episode: int = 2) -> list[dict]:
+    """Late LM calls (long contexts, earlier reasoning in them) from a saved BrowseComp-Plus run."""
+    from pathlib import Path
+
+    requests = []
+    for folder in sorted(Path(run).glob("*/agent/context_snapshots"))[:episodes]:
+        snapshots = [json.loads(p.read_text()) for p in sorted(folder.glob("turn-*.json"))]
+        snapshots = [s if isinstance(s, list) else s.get("messages", []) for s in snapshots][:-1]
+        for i in sorted({len(snapshots) // 2, len(snapshots) - 1})[:per_episode]:
+            requests.append({"source": f"bcp {folder.parent.parent.name} call {i}",
+                             "messages": [_on_the_wire(m) for m in snapshots[i]], "tools": [BASH_TOOL]})
+    return requests
+
+
 def recorded_requests(runs: str, per_run: int = 5) -> list[dict]:
     """A spread of LM calls (first, early, middle, late) from one run of each task family."""
     from pathlib import Path
@@ -330,8 +355,8 @@ def recorded_requests(runs: str, per_run: int = 5) -> list[dict]:
 
 
 @app.local_entrypoint()
-def main(runs: str = "runs/m3/sweep", out: str = "engine_check.json", hold_minutes: int = 0):
-    requests = recorded_requests(runs)
+def main(runs: str = "runs/m3/sweep", out: str = "engine_check.json", hold_minutes: int = 0, bcp: str = ""):
+    requests = bcp_requests(bcp) if bcp else recorded_requests(runs)
     deployed = modal.Function.from_name("teachclm-vllm", "serve").get_web_url()
     print(f"{len(requests)} recorded requests; deployed server {deployed}")
     for item in check.remote_gen(requests, deployed, hold_minutes):
@@ -355,6 +380,11 @@ def _report(result: dict, out: str) -> None:
               f"  reasoning {d.get('reasoning_field')}/{s.get('reasoning_field')}"
               f"  raw think/tool/same command {r.get('raw', {}).get('closes_think')}/{r.get('raw', {}).get('has_tool_call')}"
               f"/{r.get('raw', {}).get('command_equals_chat')}")
+    for r in rows:
+        c, raw = r.get("chat_reply_ids") or {}, r.get("raw") or {}
+        print(f"{r['source']:42s} reply ids chat {c.get('n_ids')}/{c.get('completion_tokens')} tokens, logprobs {c.get('n_logprobs')},"
+              f" reasoning in ids {c.get('ids_hold_reasoning')}, </think> {c.get('ids_close_think')}, tool call {c.get('ids_hold_tool_call')}"
+              f" | raw path ids {raw.get('n_ids')}/{raw.get('completion_tokens')}, logprobs {raw.get('n_logprobs')}")
     same_ids = sum(bool(r["ids_equal"]) for r in rows)
     same_hf = sum(bool(r.get("hf_equals_deployed")) for r in rows)
     print(f"prompt ids identical, deployed vs SkyRL server: {same_ids}/{len(rows)}")

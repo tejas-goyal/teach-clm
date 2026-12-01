@@ -368,3 +368,490 @@ Plan:
 OPEN (user): how to get enough groups with signal (sample many and drop the equal ones; bigger
 groups; weight the pool to near-limit states; forced-edit groups). TRAIL_WEIGHT.
 Anthropic spend for this round about $28 (the mutation run was 74 families, not 30: about $23).
+
+### Getting to about 50% pass rate with groups of 8 (user's target, 2026-11-29; proposal pending)
+Measured on the saved table2 run, 630 training episodes (infra/teacher_check.py::pressure,
+runs/teacher/pressure_table2.json) and both pilots (80 groups):
+- Pass = an applied edit that buys room. Per reply in the pilots: 2.3% at the 75% reminder (44
+  groups), 9.4% at the near-limit reminder (28 groups). 67 of 80 groups have no pass; 8 have 2 to 6.
+- Per request in the run, applied edits: near-limit reminder 33.8% (13.9% at the first such
+  request of an episode); 75% reminder under one observation 13.4% (5.7%); right after a
+  rollback 1.8%, and 58% of those replies are rolled back again.
+- The rollback notice ("condense this turn") is pinned by upstream right after the task message,
+  not at the end (clm_agent/harness.py::_note_rollback). The 9B ignores it.
+- Released bcp.yaml has persistent_nudge_ratio 0.9: the urgent band is 10% of the wall (2,662
+  tokens), narrower than one search result (about 5,000). Upstream has
+  persistent_nudge_ratio "adaptive" (band = 2 x the largest of the last 3 tool outputs) for this.
+  Not tried.
+Not committed: the `pressure` job in infra/teacher_check.py.
+
+## Grounding the baseline before RL (approved 2026-11-29)
+The goal, restated by the user: a training method for CLM that reaches the same or higher task
+success for less compute than the paper's recipe. The comparison is against the paper's METHOD
+rerun in our setup, not against its table.
+
+Concerns, each with the step that answers it (keep this table current):
+| # | Concern | Answered by | Status |
+|---|---|---|---|
+| C1 | Our pre-RL baseline is half the paper's (14.5% vs 28.8%) | Step 1; authors' reply to issue #16 | answered: the brief lacked context advice. Guided brief 38.5% (paper pre-RL 28.8%) |
+| C2 | Outcome reward is sparse at a 14% start, so their recipe looks handicapped | Step 1 (higher start, same for both arms); step 5 (their pass rate) | start is now 38.5% with the guided brief; step 5 still to measure their pass rate |
+| C3 | Can better editing raise accuracy here at all? | Step 2 (headroom) | answered: yes. Claude's edits give 71% against 24% for the 9B's own edits on the same 100 questions. Correction (29 Nov): Claude wrote only 722 of the 1,141 edit turns; on 419 it returned an empty reply (cause not logged) and the 9B's reply stood. Its edits shrank the context on 94% of turns to a median 27% of its size; the 9B's on the other turns shrank it on 50%. 86% of Claude's notes carry a next-step plan, so part of the gain may be planning, which the teacher does not score |
+| C4 | Our pass rate is 2-9% per reply; target about 50% with groups of 8 | Step 1 variants raise the edit rate; step 6 pilot; warm start only if still low | waits on step 3 |
+| C5 | What we compare against, for a main-track paper | Step 3 (frozen protocol), step 4 (reference points), step 5 (their recipe) | waits on step 3 |
+| C6 | Edits from one context score alike; grader noise is about 0.05 | GRPO design (step 6) | open |
+| C7 | We train on benchmark questions; the teacher sees gold answers | State it; decide the training set at step 3 | open |
+| C8 | Cost of their recipe on the 9B is unknown | Step 5 | open |
+| C9 | The teacher's API cost must be in our compute budget | Step 3 (protocol) | deferred to paper writing (user, 30 Nov) |
+| C10 | A prompt alone may reach the paper's post-RL accuracy; what is left for RL to show? | Final numbers of steps 1 and 2; compute per question | partly answered: the prompt reaches 38.5-40%, Claude's edits 71% on the same questions, so about 30 points remain; the guided setups cost 5.3-5.9 PFLOPs per question against 3.2 with Claude's edits and 1.3-1.5 in the paper, so compute is a second place to win |
+
+Steps:
+- [ ] 1. Raise the pre-RL baseline, held-out 200, table2 setup, GPT-5.4-nano judge. Baseline 13.5%.
+         a. table2-adaptive: upstream's adaptive urgent reminder (its code default; bcp.yaml pins 0.9).
+         b. table2-guided: context-management advice in the brief, adapted from docs/prompt.md
+            (a lab mate's prompt for the MEM1 task).
+         c. table2-adaptive-guided: both.
+- [ ] 2. Headroom: table2-adaptive, but every turn that follows the urgent reminder is written
+         by Claude Sonnet 5.5 (same information as the agent, told to use only the context). First
+         100 held-out questions, from this machine (the Anthropic key stays here). Compared with
+         1a on the same questions: the only difference is who writes at the reminder.
+         Running since 2026-11-29 20:40 (1a) and 21:00 (1b, 1c, 2): Modal runs
+         table2-adaptive-heldout, table2-guided-heldout, table2-adaptive-guided-heldout (volume
+         teachclm-bcp-runs); local run runs/bcp/table2-adaptive-editor (100 questions).
+         Smoke: with the guided brief all 8 episodes compacted with `cat >` notes; the editor's
+         first turns are proper compactions where the 9B would have searched. The editor cannot
+         be forced to call the tool (the API refuses); if it gives no command the 9B's reply stands.
+         INTERIM at 21:14 (early finishers only, so every rate is biased up; GPT-5.4-nano judge):
+         same 44 questions: baseline 22.7%, adaptive 27.3% (+4.5, p = 0.75), guided 45.5%
+         (+22.7, p = 0.002), adaptive + guided 47.7% (+25.0, p = 0.003). Edits per episode 1.3 /
+         4.6 / 12.3 / 15.8; model calls 21 / 31 / 65 / 67; at the wall 33 / 26 / 5 / 0.
+         Headroom, same 51 questions: adaptive 25.5%, adaptive + Claude edits 84.3% (+58.8,
+         gained 30, lost 0). Floor if every unfinished question fails: 43 of 100.
+         Audit of 53 finished editor episodes: the answer first appears in a search or read in
+         44, in an editor turn in 1, never in words in 8: the editor is not supplying answers.
+         On the editor's 445 turns the 9B's own reply was an edit command 355 times.
+         New concern C10: a prompt alone may reach the paper's post-RL number; what is left for
+         RL, and at what compute (the guided brief triples the model calls per question).
+         FINAL (2026-11-29 22:30; held-out, GPT-5.4-nano judge, DeepSearchQA rubric; files in
+         runs/bcp/<name>, full logs on the Modal volume, the editor run only on this machine):
+         | run | n | accuracy | answered | edits/episode | model calls | ended at the wall | PFLOPs/q |
+         | table2 (released settings) | 200 | 13.5% +-4.7 | 28 | 0.7 | 18.2 | 175 | 2.79 (full 830) |
+         | table2-adaptive | 200 | 23.0% +-5.8 | 48 | 6.0 | 35.6 | 124 | 3.72 |
+         | table2-guided | 200 | 38.5% +-6.7 | 84 | 13.7 | 72.5 | 17 | 5.92 |
+         | table2-adaptive-guided | 200 | 38.5% +-6.7 | 86 | 18.7 | 79.0 | 0 | 5.32 |
+         | table2-adaptive + Claude edits | 100 | 71.0% +-8.9 | 77 | 9.6 | 47.3 | 4 | 3.19 (9B only) |
+         Paired with the baseline on 200: adaptive +9.5 (gained 28, lost 9, p = 0.003); guided
+         +25.0 (54, 4); adaptive + guided +25.0 (56, 6). On the editor's 100 questions: baseline
+         16, adaptive 24, guided 40, adaptive + guided 39, Claude edits 71 (vs adaptive: gained
+         47, lost 0). Edit turns do not count toward the 80 turns (as in the paper): 122 and 133
+         guided episodes used all 80 task turns.
+         Editor audit (100 episodes, 71 correct): the answer first appears in a search or read
+         in 72 (61 of the correct ones), on an editor turn in 5 (three rewordings of text in the
+         context, one from a search, one a translated journal name), never in words in 23. Of 29
+         failures the answer never surfaced in 18. On 1,141 editor turns the 9B's own reply was
+         an edit command 942 times. Editor cost $73 (32.6M input, 0.84M output tokens).
+- [x] 1 and 2 done. 
+- [ ] 3. Freeze the setup and protocol (user decision, after 1 and 2).
+- [ ] 4. Reference points on the frozen setup: zero-shot, summarization, prompt-only. (approved)
+- [ ] 5. One small run of the paper's outcome-reward recipe: cost per step, its pass rate. (approved)
+- [ ] 6. Pass-rate pilot for our recipe on the frozen setup, then GRPO design.
+
+### Trainer-side scoping (background agent, 2026-11-29; read from SkyRL source at the pinned commit, nothing run)
+- Paper's RL recipe (Appendix E, checked against the PDF text): GRPO on 3,040 OpenResearcher prompts;
+  8 prompts x 32 rollouts per step; 70 steps; learning rate 1e-6; binary reward from GPT-5.4-nano
+  (DeepSearchQA) plus an efficiency term (weight 0.25) and penalties; 16 H200 for the policy and 48
+  for rollouts; checkpoint chosen on 500 held-out OpenResearcher questions. LoRA or full
+  fine-tuning is not stated. That is 17,920 episodes; not runnable at that size on our 10 GPUs.
+- SkyRL: subclass BasePPOExp, implement GeneratorInterface.generate (template: the harbor example).
+  Step-wise rows are independent, so a rewritten context is fine; rewards are per episode only.
+  Single-turn groups: one row per reply, reward a float; no path for pre-computed samples.
+  The engine can return token ids over HTTP (tools and thinking on); unconfirmed that they
+  include the reasoning. LoRA requests must name the adapter.
+- 9B on one L40S failed for memory in the old smoke; needs a length cap near 33K and a bigger card.
+- Agent's estimate: about 22 hours to a working single-turn-group step, about 19 more for the
+  full-rollout recipe (its riskiest part). Not verified by me.
+- Open: LoRA or full fine-tuning; episodes in-process or in containers; which judge gives
+  training rewards inside Modal; importance sampling; the training question set.
+
+### 30 Nov: teacher on DeepSeek, headroom follow-ups
+- Teacher model switched to DeepSeek V4.1 Flash on Fireworks (`accounts/fireworks/models/deepseek-v4p1-flash-1017`,
+  the dated snapshot). `Teacher` takes a Fireworks model id; key `fireworks_api_key`. Hand-built cases: 17/17.
+- Why Claude's editor replies were empty (replayed 4 of them): `stop_reason=refusal`, category
+  `reasoning_extraction` (3 of 4 refused again). Not a bug in our code; the editor call had no fallback.
+- Guided vs adaptive + guided: guided hit the limit at least once in 160 of 200 episodes and used all
+  6 retries in 58 (mean 7.3 turns rolled back); the combined setup hit it in 10 of 200 (mean 0.2).
+  Of the 17 guided deaths, 7 never edited (dead within 12-19 calls), 10 died late after 4-20 edits.
+  Same 17 questions in the combined setup: 3 correct. Other 183: guided 77, combined 74.
+- Headroom run, all 1,141 editor turns: Claude 722 turns -> 669 applied edits (93%); 9B 419 turns ->
+  213 applied (51%), 85 no change, 28 rejected, 20 trivial, 73 no edit command.
+- [x] Check #4: DeepSeek teacher on 150 Claude edits and 150 9B edits from the headroom run (applied edits only).
+  Mean score Claude 0.736, 9B 0.421; per editor turn (non-applied = 0) about 0.68 against 0.21.
+  Zeros: Claude 34 (33 for space, all because 2 results still fit before the edit); 9B 69 (68 for
+  space: 24 had room already, 44 freed too little). Among edits that bought room: retention 0.95 vs
+  0.82, trail 0.95 vs 0.75; faithfulness failed 1 vs 0. Episodes with both authors: Claude's mean
+  higher in 43, lower in 11 (p < 0.001). Caveat: the 9B's edits are from turns where Claude was refused.
+  DeepSeek against Sonnet on the same 120 edits: correlation 0.92, mean abs difference 0.059, same
+  zero/non-zero call on 117. No verdict on 1 of 300 and 7 of 697 calls. Tokens: 15.2M in, 0.97M out.
+- [ ] Open for the design: the brief says compact at half the budget, where the space term gives 0
+  (room for 2 results already); and a look-ahead check for whether the note's next step helps.
+- Decided by the user (30 Nov): freeze adaptive + guided; no form term; no look-ahead (C).
+- Where requests sit by context fill (held-out runs, `infra/teacher_check.py::fills`, runs/teacher/fills_*.json).
+  Adaptive + guided, 15,795 requests: under 50% 10,106 (edit applied 0.7%); 50-62% 2,356 (19%);
+  62-81% 3,189 (97%); over 81% 144 (89%), in 77 of 200 episodes. Urgent reminder showing: 3,666
+  requests, edit applied on 97.7%. Guided only: over 81% 2,472 (75%), 62-81% 2,791 (23%, no reminder there).
+  So the old placement rule (less than one result fits = over 81%) finds 0.9% of requests in the frozen
+  setup, and the half-budget space line changes the verdict for 448 of 3,741 applied edits (12%).
+- [x] Decided by the user (30 Nov): space line at half the budget (`DUE = 0.5` in score.py); training groups
+  placed where the urgent reminder shows (`export_contexts(rule="reminder")`). Tests 76 passed; cases 17/17.
+- [ ] Running: frozen setup on 100 training questions (`table2-adaptive-guided-train` on the Modal volume).
+- [ ] Then: export group points, reward pilot (40 groups x 8 replies, DeepSeek teacher), report spread
+  within groups against grader noise, which term drives it, and 10 groups read by hand.
+- [ ] Then: GRPO design decisions (user), trainer build, one-step smoke, short run, full run, 2x2 evaluation
+  (untrained / trained x plain / adaptive + guided).
+
+### GRPO design: recommendations put to the user (30 Nov), awaiting refinement
+Evidence: paper Appendix E and Section 4.2 (scratchpad paper text); the released CLM package has no
+training code (harness and two configs only). OpenResearcher is public on Hugging Face (about 15M
+documents, precomputed Qwen3-Embedding-8B indexes, questions with answers and gold documents).
+- Training questions: paper 3,040 OpenResearcher, test all 830 BCP. Recommend 630 BCP training questions
+  now (100 of them held back for validation), OpenResearcher as the follow-up.
+- LoRA or full: not stated; 16 H200 for the policy and lr 1e-6 suggest full. Recommend LoRA rank 32,
+  subject to the memory check.
+- Step shape: paper 8 prompts x 32 episodes, 70 steps, lr 1e-6, wd 0.1, clip [0.2, 0.28], KL 0.01,
+  truncated importance sampling, zero-variance groups dropped. Recommend 32 contexts x 8 replies, 70
+  steps, same sampling and clip/KL; lr 1e-5 for LoRA; drop groups whose spread is below grader noise.
+- Group pool: paper fully on-policy. Recommend a fixed pool from the untrained model, refreshed once mid-run.
+- Checkpoint: paper best on 500 held-out OpenResearcher, ties to the earlier one. Recommend the same rule
+  on 100 validation questions, every 10 steps; the 200 held-out questions are run once at the end.
+- Infra: Fireworks key stored as Modal secret `teachclm-fireworks-key`. Checks running: 9B smoke on an
+  H200 with a 32,768 length cap, memory probe (infra/skyrl_memory_check.py), reply token ids on BCP contexts.
+
+### Unattended session (30 Nov, user asleep): log
+User's instructions: go with the recommendations; go step by step (pilot -> trainer build -> one-step
+test -> 10-step run with a 50-question evaluation -> full run), never skip a check; small tweaks
+(learning rate, LoRA rank, batch sizes) are mine to make; anything that changes the reward, the
+frozen setup, the training questions or the evaluation waits for the user. My own limits: stop
+before a full run projected above about 100 GPU-hours or teacher spend above about $100; at most 10 GPUs.
+DeepSeek V4.1 Flash on Fireworks is listed at about $0.22 / $0.66 per million tokens (input / output);
+a second figure of $0.30 / $1.20 appears on the same page, so treat the higher one as the bound.
+
+- [x] Trainer check 1: SkyRL step-wise GRPO + LoRA on Qwen3.5-9B, one H200, engine capped at 32,768
+  tokens (`infra/skyrl_smoke.py --model Qwen/Qwen3.5-9B --gpu H200 --max-model-len 32768`): PASS.
+  3 steps, losses 0.171 / 0.044 / 0.073, 630 s. (GSM8K, short sequences.)
+- [x] Trainer check 2: memory for one forward + backward pass at our lengths (`infra/skyrl_memory_check.py`,
+  H200, runs/skyrl_memory_check.json). With gradient checkpointing: 30 / 43 / 63 GiB peak at 8K / 16K /
+  28K tokens, LoRA rank 32 and full alike. Without it: 120 GiB at 8K and out of memory beyond. So
+  gradient checkpointing is required and one 80 GB card holds a 28K sequence. Time per 28K sequence:
+  23.5 s with LoRA on all linear layers, 4.1 s full (the LoRA figure may include warm-up; to be
+  re-measured in the one-step test). Full fine-tuning also needs the optimizer's state on top.
+- [x] Trainer check 3: reply token ids from SkyRL's engine on 12 BrowseComp-Plus contexts (3K-20K tokens;
+  `infra/skyrl_engine_check.py --bcp`, runs/skyrl_engine_check_bcp.json). Prompt ids identical to our
+  server and to the Hugging Face tokenizer 12/12. The reply's ids equal the completion-token count
+  12/12, hold the reasoning and the tool call, and every token has a log-probability, on both the
+  chat path and the raw token-in path.
+- [x] Frozen setup on 100 training questions (`table2-adaptive-guided-train`): 100 finished, 36 answered,
+  no errors. 1,900 reminder points in 99 episodes (997 hold something needed, 903 do not).
+- BUG found by the pilot's first run and fixed before anything trained on it: `kind_of` treated a reply
+  starting with `cat ` as a read, so `cat > LIVE_CTX_MAIN.txt <<EOF` (the edit the guided brief teaches)
+  was scored 0 as "other". Now only a reader with no redirection is a read; whether an edit applied is
+  decided by running it (teachclm/teacher/replies.py, test added). The two earlier pilots were barely
+  affected (0 and 2 of 320 replies).
+- [x] Reward pilot on the frozen setup: 40 reminder points x 8 replies, DeepSeek teacher
+  (runs/teacher/pilot_table2-adaptive-guided-train_deepseek-v4p1-flash-1017.json). PASS.
+  - 310 of 320 replies are applied edits (9 searches, 1 read). Mean score 0.73.
+  - Scores span more than the grader's noise (0.05) in 34 of 40 groups, more than 0.2 in 26. Median span
+    0.33. Three groups have all scores equal.
+  - What differs inside a group: retention in 33 of the 34; edit-or-not in 8; faithfulness in 4.
+  - Zeros among applied edits: 29 (16 on space, 13 on faithfulness, 0 on retention). The 16 space zeros
+    are two whole groups whose context was under half the budget (12.2K and 12.8K tokens) although
+    the reminder was showing. Pool choice made: such points are left out of the training pool (5% of
+    points); the reward rule is unchanged. The other way to remove them, crediting any edit made under
+    a reminder, changes the reward and is the user's call.
+  - Hand-read (3 groups): faithfulness zeros are real (a note that moves three named players to the
+    wrong list; notes that record the gold answer as "rejected"). In contexts that hold no needed fact
+    (17 of the 40 groups) the score is the trail check alone: the share of earlier queries and opened
+    document ids the note still lists. By design (TRAIL_WEIGHT), but it means about half the training
+    signal is "keep the search record". For the user to weigh.
+  - Teacher tokens: 0.99M in, 0.19M out for 40 groups, about 1 cent per group; 2,240 groups about $20-30.
+- [x] Trainer built: infra/reward.py (deployed as `teachclm-reward`: runs each sampled edit in a sandbox and
+  scores it, the pilot's code), infra/skyrl_clm/main.py (the generator inside SkyRL), infra/skyrl_train.py
+  (launcher, relay to the reward function, logs and adapters on the volume), infra/serve_lora.py (serves
+  trained adapters for evaluation), `infra/teacher_check.py::pool` (context pool on the volume).
+  100 validation questions are fixed in teachclm/tasks/bcp_split.json (last 100 training ids in file order).
+  Pool `pilot100`: 364 contexts from the first 100 training questions, 4 per episode.
+- [x] Step 5, one-step test (`--run step1-a --pool pilot100 --steps 1 --groups 4`, one H200, colocated): PASS.
+  - 32 replies, all applied edits, all end with the end-of-turn token; mean reward 0.84; 3 of 4 groups
+    span more than 0.05 and the fourth was filtered out of the loss, as intended.
+  - The trainer's recomputed log-probabilities match the engine's: mean absolute difference 0.039
+    (prompt rendering and adapter naming are right). Importance ratio mean 0.77 (top-p 0.95 at sampling).
+  - Loss -0.050, KL 0.0037, gradient norm 0.145, clip fraction 0.
+  - Time for 32 rows of about 19K tokens on one H200: sampling and scoring 57 s, forward passes 89 s,
+    update 153 s. So 256 rows is about 35 minutes on one GPU, about 10 minutes on four: 70 steps is
+    about 12 hours on 4 H200s, roughly 50 GPU-hours (inside my 100 GPU-hour limit).
+- [x] Checkpoint test (`--run ckpt-test`, 2 steps, `--ckpt-every 1`): SkyRL's full checkpoint writes to the
+  volume in 89 s; GPU peak 72 of 141 GiB on one H200 at about 19K tokens.
+- [x] Untrained model, frozen setup, on the 100 validation questions (`table2-adaptive-guided-val`,
+  GPT-5.4-nano judge): 40.0% +- 9.6 (46 answered, 72.0 calls and 16.9 edits per episode, 0.75M prompt
+  tokens per episode). First 50 questions: 46.0% +- 13.8.
+- [x] Probe, untrained model: teacher score of 8 replies on each of 40 validation contexts
+  (runs/teacher/pilot_table2-adaptive-guided-val_deepseek-v4p1-flash-1017.json): mean 0.756; 317 of 320
+  replies are applied edits; 36 of 40 groups span more than 0.05. This is the "before" number for
+  every trained adapter (same contexts, `scripts/teacher_pilot.py --adapter <run>/<step>`).
+- [ ] Step 6 running: `short10` (10 steps, 32 groups x 8, 4 H200, lr 1e-5, LoRA rank 32). After 5 steps:
+  about 8 minutes per step, 24-28 of 32 groups carry signal each step, mean reward per step
+  0.78 / 0.84 / 0.77 / 0.86 / 0.82 (different contexts each step, so this is not a learning curve),
+  KL to the untrained model flat at 0.004, no clipped ratios. The policy is barely moving at this
+  learning rate; if the probe confirms it, the next short run raises the learning rate (a tweak
+  the user allowed) before any full run.
+- [ ] Pool for the full run: episodes for the other 430 training questions are running
+  (`table2-adaptive-guided-train`, 275 of 530 finished at the time of writing).
+- [x] `short10` finished: 10 steps in 90 minutes on 4 H200 (GPU peak 63 of 141 GiB each), no failed groups.
+  Mean reward per step 0.78 0.84 0.77 0.86 0.82 0.80 0.79 0.88 0.79 0.82; KL to the untrained model
+  0.003-0.005 throughout; no clipped ratios. Probe after 5 steps: 0.753 against 0.756 untrained
+  (difference -0.003, 95% interval -0.030 to +0.024). The model did not move: learning rate 1e-5 with
+  one update per step is too small for LoRA in 10 steps. Not a failure of the reward or the pipeline.
+- Adapter serving works: infra/serve_lora.py (vLLM 0.33) loads the adapter the trainer leaves on the
+  volume and serves it next to the base model.
+- [ ] `short10b` running: same pool and batches, learning rate 1e-4 and four updates per step
+  (`trainer.policy_mini_batch_size=8`). Tweak made under the user's allowance.
+- [ ] `short10/final` on the first 50 validation questions, to check the evaluation path end to end
+  (expected: about the untrained 46%, since the adapter did not move).
+- Evaluation-path fault found and fixed before it could mislead: the first evaluation of `short10/final`
+  started while the old server container was still answering, so every episode ended on "model does not
+  exist" and was written as an unanswered episode (0%). That run (`...-short10-final-val50`) is void.
+  The evaluation script now waits until the server lists every adapter and flags a run in which any
+  episode ended with an error.
+- [x] `short10/final` (the adapter that did not move) on the first 50 validation questions
+  (`table2-adaptive-guided-short10-final-val50b`): 42.0% against 46.0% untrained on the same questions
+  (gained 7, lost 9, p = 0.80); 4.72 against 4.51 PFLOPs per question. Same model, so this is the noise
+  of one run: 16 of 50 questions flip. Accuracy on 50 or 100 questions will only show large effects;
+  the probe (teacher score on fixed contexts) is the sensitive measure.
+- [x] Episodes for all 530 training questions are done (`table2-adaptive-guided-train`, no errors).
+- [x] Pool for the full run: `train530`, 2,336 contexts from 521 training episodes (up to 5 reminder points
+  each; 144 points under half the budget left out). Enough for 70 steps of 32.
+- [x] `short10b`, probe after 5 steps (20 updates at learning rate 1e-4): teacher score on the 40 unseen
+  validation contexts 0.836 against 0.756 untrained: +0.080 (95% interval +0.055 to +0.108), higher in
+  33 contexts, lower in 4. So training raises the reward on contexts it never saw.
+  WHAT IT LEARNED FIRST (hand-read, and measured on the same contexts):
+  - search record kept (the trail check): 0.711 -> 0.858;
+  - needed facts kept: 0.858 -> 0.861 (flat);
+  - note size: about the same (median 1,882 -> 1,935 tokens after the edit).
+  The trained notes list every query, often with all ten document ids each search returned, and in
+  contexts where gold says nothing is needed they keep fewer candidate facts. That is what the reward
+  asks for (in such contexts the trail check is the whole score), not a degenerate output, but the
+  whole early gain is the trail term. Whether it helps the task is decided by the validation
+  episodes below. If accuracy falls, the reward needs changing (TRAIL_WEIGHT), which is the user's call.
+- [x] `short10b` finished: 10 steps (40 updates) in 92 minutes on 4 H200, no failed groups, GPU peak 63 GiB.
+  Mean reward per step, same batches as `short10`:
+    short10  (lr 1e-5, 1 update/step):  0.78 0.84 0.77 0.86 0.82 0.80 0.79 0.88 0.79 0.82
+    short10b (lr 1e-4, 4 updates/step): 0.77 0.86 0.77 0.86 0.86 0.86 0.87 0.90 0.85 0.88
+  KL to the untrained model 0.005-0.012, clipped ratios under 1%, gradient norm 0.05-0.09: stable.
+- [x] STEP 6 RESULT: THE CHECK BEFORE THE FULL RUN FAILED. `short10b/step_0005` on the 100 validation
+  questions (`table2-adaptive-guided-short10b-step_0005-val`, GPT-5.4-nano judge), against the untrained
+  model on the same questions:
+    accuracy 32.0% against 40.0% (gained 7, lost 15, p = 0.13); answered 38 against 46;
+    PFLOPs per question 6.48 against 4.83; calls 85.6 against 72.0; edits 22.2 against 16.9;
+    reply tokens per call 552 against 275; episodes that used all 80 task turns 67 against 55.
+  So the teacher's score went up (+0.08 on the probe) while the task got worse and dearer.
+  Why (measured):
+  - the whole probe gain is the trail check (0.71 -> 0.86); needed facts kept is flat (0.86 -> 0.86);
+  - edit replies grew about 25% on training contexts (685 -> 950 tokens) and far more inside real
+    episodes, where the list of every earlier query and document id keeps growing; longer notes
+    refill the context sooner, hence more edits and more calls;
+  - re-scoring the stored probe gradings without the trail term: untrained 0.906, trained 0.909, and
+    only 13 of 40 groups carry signal (36 with the trail term). In the guided setup the 9B already
+    frees enough space every time and keeps about 90% of the needed facts, so the trail check is
+    most of what this reward can still teach, and teaching it hurts.
+  THE FULL RUN WAS NOT STARTED. Fixing this means changing the reward or the setup trained on;
+  both are the user's decisions. Options are in the hand-off note at the end of this section.
+- [x] Second data point, `short10b/final` (step 10, 40 updates), same 100 validation questions:
+
+  | model | teacher probe | accuracy | answered | calls | edits | reply tokens per episode | PFLOPs per question |
+  |---|---|---|---|---|---|---|---|
+  | untrained | 0.756 | 40.0% +- 9.6 | 46 | 72.0 | 16.9 | 19.8K | 4.83 |
+  | step 5 | 0.836 | 32.0% | 38 | 85.6 | 22.2 | 47.2K | 6.48 |
+  | step 10 | 0.897 | 34.0% | 43 | 82.2 | 21.9 | 105.1K | 7.01 |
+
+  Paired against untrained: step 5 -8.0 points (gained 7, lost 15, p = 0.13); step 10 -6.0 points
+  (gained 10, lost 16, p = 0.33). Neither accuracy drop is significant alone; the compute rise is
+  plain and grows with training. Three episodes of the step-10 run died on a 502 from the server
+  and were rerun (the runner now retries on a 502); one more was rerun because it may have been
+  started twice.
+
+### HAND-OFF (30 Nov, end of the unattended session)
+State: every piece of the RL loop is built and tested (pilot, reward service, trainer, adapters,
+evaluation). The full 70-step run was NOT started, because the 10-step check failed: the reward
+goes up and the task gets worse and dearer. Nothing is committed. No training job is running.
+
+Decisions that are the user's (nothing here was changed):
+ A. Where to train. In the guided setup the untrained 9B already frees enough space on every edit
+    and keeps about 90% of the needed facts, so the reward has little left to teach except the
+    search record. Without the guided brief its edits often fail outright (check #4: an applied
+    edit on 51% of edit turns, teacher score 0.21 against 0.68 for Claude's). Training on contexts
+    from the unguided setup gives the reward real headroom and matches the paper's framing
+    (the skill moves into the weights; the headline test is the plain setup).
+ B. The search-record check. As written it rewards listing every earlier query and document id,
+    which grows without bound. Options: count queries only; cap it; lower TRAIL_WEIGHT; drop it.
+    Without it, only 13 of 40 groups carry signal in the guided setup.
+ C. A cost side. Nothing in the reward makes a longer note or a longer reply cost anything once two
+    results fit. Options: grade space by the context size after the edit; charge for reply tokens;
+    the paper's efficiency bonus.
+ D. Whether to measure what the note does next (the look-ahead set aside earlier). The headroom
+    run says note quality matters a lot; the current terms do not capture what made those notes good.
+My recommendation: A, with B as "queries only at a lower weight" and C as "space graded by size
+after the edit", then the same ladder (pilot -> one step -> 10 steps -> validation) before any
+long run. With everything built, one such round takes about three hours.
+
+How to rerun a round:
+  uv run modal run infra/teacher_check.py::pool --name <episodes run> --pool <pool> --setup <setup>
+  uv run modal run --detach infra/skyrl_train.py::main --run <name> --pool <pool> --steps 10 --groups 32 \
+      --gpus 4 --lr 1e-4 --extra "trainer.policy_mini_batch_size=8"
+  uv run python scripts/teacher_pilot.py --name table2-adaptive-guided-val --groups 40 --adapter <name>/final
+  (validation episodes: deploy infra/serve_lora.py with TEACHCLM_ADAPTERS, then
+   infra/bcp_run.py::start --validation 100 --adapter <name>/final, wait until the server lists the adapter)
+
+Spend tonight (rough, not metered): about 14 H200 GPU-hours of training and tests, about 25-30 H100
+GPU-hours of episodes and serving; Fireworks about 40M input and 6M output tokens (about $10-15 at
+the listed price); OpenAI judging of about 450 answers with GPT-5.4-nano.
+
+### Reward options, prototyped on the same replies (30 Nov, after the hand-off)
+Data: 40 validation contexts from untrained episodes (U) and 40 from the trained model's own episodes (T),
+8 replies each from the untrained model and from `short10b/final`; 1,280 replies, each scored once and
+re-scored under every rule (runs/teacher/pilot_*_proto_*.json; scratchpad reward_options.py).
+Prototype code (uncommitted): `Teacher.work_done`, `bcp.queries_kept`, `score_replies(prototype=True)`.
+
+| rule | trained minus untrained on T contexts | score vs size, trained replies on T | groups with signal, trained on T |
+|---|---|---|---|
+| current | +0.062 | +0.02 | 19/40 |
+| 1: fixed size thresholds + queries-only record | -0.086 | -0.90 | 24/40 |
+| 2: size bonus inside the group (0.25) + queries-only | +0.052 | -0.37 | 22/40 |
+| 2x: size ratio inside the group (multiplied) + queries-only | +0.058 | -0.51 | 34/40 |
+| 3: as 2, teacher's work list as the record | -0.017 | -0.10 | 24/40 |
+| 1+3: fixed thresholds + teacher's work list | -0.146 | -0.69 | 26/40 |
+
+- Only the rules with fixed thresholds rank the untrained model above the trained one on the trained
+  model's own contexts. Size compared inside a group cannot see a model whose replies are all long.
+- On U contexts every rule still prefers the trained model (+0.07 to +0.14): there its notes are barely
+  longer (2,100 against 1,886 tokens) and keep more of the queries.
+- The two record checks agree weakly (correlation 0.17-0.33). The work-list prompt is not yet
+  validated on hand-built cases; about 1% of teacher calls gave no usable reply.
+- All rules follow the needed facts about equally (correlation 0.55-0.89 inside groups).
+- New finding: on its own contexts the trained model gives no command at all in 73 of 320 replies
+  (23%; untrained on the same contexts 12 of 320). Every rule scores those 0, but training never saw
+  them because the pool came from untrained episodes. The pool must be refreshed from the current model.
+
+### New reward (rule v4) and the unguided setup: decided by the user, 30 Nov
+User's choices: reward options 1 + 3; charge reply tokens; train on the unguided setup; follow every
+step, skip nothing. Poster is a side quest (approximate numbers allowed there, labelled as such).
+My choice within "unguided": `table2-adaptive` (adaptive reminder, plain brief); the released setting
+produces almost no edits to train on.
+
+Rule v4:  score = size x retention x faithfulness
+  size       0 if the context was at or under half the budget, or the edit freed under 5,000 tokens;
+             else from cost = context after + reply tokens: 1.0 up to SIZE_FULL of the budget,
+             0.0 from SIZE_ZERO, linear between. Now 0.15 and 0.30 (about 4,000 and 8,000 tokens);
+             the lines are to be confirmed by the user from the pilot's numbers.
+  retention  answer 1.0, each other gold fact 0.25, work record 0.25 (share of the teacher's work
+             list still stated; the list is built once per context, no gold data, up to 12 items
+             spread over the episode). The search-command check (`bcp.trail`) is not used.
+  faithfulness  unchanged.
+Code: `size_value`, `Teacher.work_done`, `score_edit(work=..., reply_tokens=...)`, `score_replies(rule="v4")`;
+the trainer sends each reply's token count; reward service redeployed. 78 tests pass.
+
+Step 2, grader validation (done):
+- Hand-built cases, 8 notes x 3 gradings: good 1.00, next step removed 1.00, padded with ids 1.00 (no gain),
+  everything hedged 0.80, ruled-out candidate dropped 0.60, queries without results 0.27 (one of three
+  gradings gave 0.60), only the candidate 0.20, wipe 0.00. Order as expected.
+- Noise on 40 real edits: the same list graded twice differs by 0.021; a new list and grading by 0.048.
+  The list is built once per context in training, so 0.02 is the relevant figure. 2 of 40 edits got no
+  usable verdict (about 4% of calls), more than the 1% of the usual grader; those replies are left out.
+- 300 real unguided edits (150 by Claude, 150 by the 9B, runs/teacher/work_validate.json):
+  context after + reply, 10th/50th/90th percentile: Claude 2,503 / 3,601 / 7,644; 9B 2,118 / 12,330 / 20,598.
+  Mean score under v4 by size lines: 2,500/5,000 Claude 0.48, 9B 0.24; 4,000/8,000 Claude 0.78, 9B 0.29;
+  4,000/13,312 Claude 0.85, 9B 0.34. All separate the two; the tight lines halve the score of the
+  edits that produced 71% accuracy, so they were loosened to 4,000/8,000 pending the user's word.
+Running: untrained episodes in `table2-adaptive` on 530 training and 100 validation questions
+(slow: about 120 of 630 after 50 minutes; a few ended on server errors and need a rerun).
+- [x] Pilot under rule v4 in the unguided setup: 40 reminder points from untrained `table2-adaptive` training
+  episodes x 8 replies (runs/teacher/pilot_table2-adaptive-train_deepseek-v4p1-flash-1017.json).
+  - Replies: 227 searches, 30 reads, 31 applied edits, 14 edit commands that changed nothing, 13 other,
+    2 no command, 1 answer, 2 no verdict. So the untrained model edits on about 10% of replies here.
+  - 7% of replies score above 0; 8 of 40 groups have any reply above 0 (5 groups with one, 1 with two,
+    2 with seven or eight); 32 groups are all zero.
+  - Applied edits: cost (context after + reply) 2,354 / 4,710 / 21,133 at the 10th/50th/90th percentile;
+    21 of 31 score above 0, mean 0.70. Widening the zero line from 8,000 to 13,312 adds 2 replies.
+  - Reading: the signal here is mostly "edit or do not edit when the reminder shows", in a fifth of
+    the groups. USER DECISIONS OPEN: (1) how to handle the sparse groups (my suggestion: resample until
+    32 groups with signal per step, as the paper's dynamic sampling does); (2) the size lines
+    (my suggestion 15% / 30% of the budget, about 4,000 / 8,000).
+- [ ] One-step trainer test under v4 on an unguided pool (`v4-step1`, pool `unguided-a`): running, plumbing only.
+- Poster (side quest): its "Accuracy after RL" table is MEM1 (the lab mate's run); the BrowseComp ladder
+  cannot fill it. Offered measured BrowseComp numbers and a labelled compute estimate instead.
+- User's decisions (30 Nov): sparse groups -> resample until 32 groups with signal per step
+  (`trainer.algorithm.dynamic_sampling.type=filter`); size lines 15% / 30% of the budget.
+- [x] One-step test under v4 on an unguided pool (`v4-step1`): PASS. 8 groups, 2 with signal, 6 dropped
+  from the loss; reply tokens and the work list flow through the reward service.
+- [x] Two-step test with resampling (`v4-filter2`, 8 groups per step): PASS. Five batches of 8 contexts
+  were needed to collect 8 groups with signal (1, 2, 4, 6, 8); the step trained on 64 rows.
+- [x] Untrained model, unguided setup, 100 validation questions (`table2-adaptive-val`): 19.0% +- 7.7,
+  22 answered, 34.4 calls and 6.2 edits per episode, 60 episodes ended at the limit, 3.68 PFLOPs per
+  question. Guided on the same questions: 40.0%, 4.83 PFLOPs.
+- [x] Pool `unguided-b`: 4,701 contexts from 511 untrained unguided training episodes (up to 10 per episode).
+- [ ] Running: `v4-short10` (10 steps, 32 groups with signal per step, 4 H200, lr 1e-4, four updates per
+  step, pool `unguided-b`) and the untrained probe on 40 unguided validation contexts.
+- Pass criteria for the 10-step check, fixed before the run, against the untrained model in the
+  unguided setup on the 100 validation questions: accuracy not lower beyond noise; PFLOPs per
+  question not higher; answered count not lower; reply tokens per edit and the no-command rate
+  not rising; probe: share of replies that are scored edits up, mean score up.
+- Poster (side quest): gave measured tables and a labelled projection for arm T (35-40% accuracy,
+  3.2-5.3 PFLOPs, 45-70 GPU-hours for 70 steps); declined to supply an unmeasured number as a result.
+- [x] Untrained probe, unguided validation contexts, rule v4 (40 contexts x 8 replies,
+  runs/teacher/pilot_table2-adaptive-val_deepseek-v4p1-flash-1017.json): mean score 0.118; 86 of 320
+  replies are applied edits (27%), 173 searches, 20 reads, 23 edit commands that changed nothing;
+  15 of 40 groups span more than 0.05. This is the "before" number for `v4-short10`.
+- `v4-short10` was submitted at 13:34 and was still waiting for a 4 x H200 machine 20 minutes later
+  (earlier jobs were allocated in minutes). A watcher is on its log.
+- 13:57: the same 10-step run was also queued on 2 H200s (`v4-short10-2gpu`) because no 4 x H200 machine
+  had come in 23 minutes. The 2-GPU run got a machine at about 14:05; the 4-GPU request was cancelled
+  (the automatic stop needed `-y`; done by hand a minute later, before it was allocated).
+- [ ] Running: `v4-short10-2gpu` (10 steps, 32 groups with signal per step, 2 H200, lr 1e-4, four updates
+  per step, pool `unguided-b`). Expected about 5 hours. Then: probe, 100 validation questions, pass or stop.
+
+
+### v4 10-step check: results (30 Nov, evening). Full run NOT started; decision is the user's
+
+Run `v4-short10-2gpu` (rule v4, unguided pool `unguided-b`, 2 H200s, lr 1e-4, four updates per step,
+resampling filter) finished 17:38, 10 steps, no errors, about 7 GPU-hours in all.
+
+Training batches (logged groups): applied-edit share 24% -> 81% -> 95% (steps 1, 5, 10); mean score
+0.11 -> 0.37 -> 0.57; score of edits alone 0.44 -> 0.45 -> 0.60; work kept 0.40 -> 0.52 -> 0.56;
+context after an edit flat at about 1,750 tokens; reply tokens per edit 502 -> 600 -> 791; KL 0.011 -> 0.035.
+
+Probe (40 validation contexts x 8 replies): 0.120 -> 0.431 (step 5) -> 0.564 (final); final minus
+untrained +0.444 (95% +0.361 to +0.524), higher in 37 of 40. Applied edits 27% -> 85% -> 93%.
+Edits with a misstatement: 0 of 86 -> 13 of 273 -> 20 of 299.
+
+100 validation questions, unguided setup (GPT-5.4-nano, DeepSearchQA rubric; no errored episodes):
+
+| Model | Accuracy | Answered | Calls | Edits | At the wall | Reply tokens / episode | PFLOPs |
+|---|---|---|---|---|---|---|---|
+| Untrained, unguided | 19.0% +- 7.7 | 22 | 34.4 | 6.2 | 60 | 8.8K | 3.68 |
+| v4, step 5 | 46.0% +- 9.8 | 62 | 65.2 | 15.4 | 0 | 27.9K | 4.49 |
+| v4, step 10 | 45.0% +- 9.8 | 61 | 78.5 | 20.4 | 0 | 46.2K | 5.68 |
+| Untrained, guided prompt | 40.0% +- 9.6 | 46 | 72.0 | 16.9 | 0 | 19.8K | 4.83 |
+
+Paired: step 5 vs untrained unguided +27.0 (p < 0.001); step 10 +26.0 (p < 0.001); step 5 vs guided
++6.0 (p = 0.24); step 10 vs guided +5.0 (p = 0.41); step 10 vs step 5 -1.0 (p = 1.0).
+
+Against the written criteria (vs untrained unguided):
+- accuracy not lower: PASS (+26 to +27 points)
+- answered not lower: PASS (22 -> 61)
+- probe edit share and mean score up: PASS
+- PFLOPs not higher: NOT MET as written (3.68 -> 4.49 -> 5.68). The untrained model is cheap because 60
+  of 100 episodes die at the limit. Per correct answer: 19.4 -> 9.8 -> 12.6 PFLOPs (guided prompt: 12.1).
+- reply tokens per edit not rising: NOT MET (502 -> 791 in training; per episode 27.9K -> 46.2K from
+  step 5 to step 10 with accuracy flat). Same direction as the v3 drift, much milder.
+
+Read: steps 1-5 bought the whole accuracy gain; steps 6-10 added compute (+27%) and no accuracy.
+A 70-step run with the reward as is would likely keep pushing reply length. Open for the user:
+(a) how to stop the drift (tighter size lines, or reply tokens charged at more than 1x, or early stop),
+(b) which compute comparison the paper uses, (c) then pool refresh and the full run.

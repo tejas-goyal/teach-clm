@@ -51,7 +51,16 @@ TOOL = Path(__file__).with_name("bcp_tool.py")
 SETUPS: dict[str, dict[str, Any]] = {
     "figure17": {"max_steps": 100, "context_budget_tokens": 23560},
     "table2": {"max_steps": 80, "context_budget_tokens": 28672},
+    # Two changes to table2 that may explain our gap to the paper's number, alone and together.
+    # "adaptive" is upstream's code default for the urgent reminder: it fires while less than two
+    # recent tool outputs still fit. The released bcp.yaml pins the last 10% of the budget instead,
+    # which is narrower than one search result, so the context jumps past it.
+    "table2-adaptive": {"max_steps": 80, "context_budget_tokens": 28672, "persistent_nudge_ratio": "adaptive"},
+    "table2-guided": {"max_steps": 80, "context_budget_tokens": 28672},
+    "table2-adaptive-guided": {"max_steps": 80, "context_budget_tokens": 28672, "persistent_nudge_ratio": "adaptive"},
 }
+#: Setups whose brief carries GUIDANCE.
+GUIDED = {"table2-guided", "table2-adaptive-guided"}
 
 BRIEF = """\
 You are a deep research agent. Answer the question below by searching a fixed collection of documents.
@@ -79,6 +88,28 @@ Explanation: {{your explanation for your final answer, citing the docids of your
 square brackets at the end of sentences, for example [20]}}
 Exact Answer: {{your succinct, final answer}}
 Confidence: {{your confidence score between 0% and 100% for your answer}}
+"""
+
+# Context-management advice for the brief, adapted from a prompt a lab mate found to work on the
+# MEM1 task (docs/prompt.md): compact at half the budget, by overwriting the file with one note.
+GUIDANCE = """\
+Manage your context: compact early, not at the limit. Each result ends with `[context: ~X/{limit} tokens]`, \
+and one search adds about 5,000 tokens. When X passes about half the budget (~{half} tokens), compact on your \
+next turn, before you search again. Waiting until the context is nearly full leaves no room to write a good \
+note, and the session can end.
+
+- To compact, overwrite the whole context file with a short note in one command, for example
+
+      cat > /tmp/.live_ctx/LIVE_CTX_MAIN.txt <<'EOF'
+      [[CTX_TURN 1 role=user]]
+      NOTE. Candidate answer: <answer, or "none yet">. Facts so far: <fact [docid]; fact [docid]>. \
+Ruled out: <candidate, why>. Queries tried: <"query"; "query">. Next: search "<query>".
+      EOF
+
+  The note replaces every turn below the task (the task and the question stay). Keep every fact still \
+needed, with the docid it came from; never invent facts or answers.
+- Check in the result that the edit applied and the context shrank, then continue with the task. Do not \
+compact again until the context passes half the budget again.
 """
 
 # The benchmark's judge prompt for its Qwen judge (texttron/BrowseComp-Plus,
@@ -179,13 +210,28 @@ class Question:
     answer: str          # the gold answer; only the judge sees it
 
 
+def held_out() -> set[str]:
+    """Ids of the 200 questions kept for evaluation; the other 630 are for training."""
+    return set(json.loads(Path(__file__).with_name("bcp_split.json").read_text())["eval"])
+
+
+def validation() -> set[str]:
+    """Ids of the 100 training questions set aside to choose the checkpoint; never trained on."""
+    return set(json.loads(Path(__file__).with_name("bcp_split.json").read_text())["validation"])
+
+
 def load_questions(path: Path | str = QUESTIONS) -> list[Question]:
     rows = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
     return [Question(str(r["query_id"]), r["query"], r["answer"]) for r in rows]
 
 
-def brief(question: Question) -> str:
-    return BRIEF.format(question=question.query, answer_file=ANSWER_FILE)
+def brief(question: Question, setup: str = "table2") -> str:
+    text = BRIEF.format(question=question.query, answer_file=ANSWER_FILE)
+    if setup in GUIDED:
+        chosen = settings(setup)
+        limit = chosen["context_budget_tokens"] - chosen["context_budget_reserve_tokens"]
+        text += "\n" + GUIDANCE.format(limit=limit, half=int(round(limit / 2, -3)))
+    return text
 
 
 def settings(setup: str) -> dict[str, Any]:
@@ -202,7 +248,7 @@ def settings(setup: str) -> dict[str, Any]:
 
 # Errors that say the model server or the network failed, as opposed to the episode ending badly
 # (a command that timed out, a context the server refused).
-_INFRASTRUCTURE = re.compile(r"Connection|InternalServerError|ServiceUnavailable|RateLimit|APIError|Timeout(?!.*Command timed out)")
+_INFRASTRUCTURE = re.compile(r"Connection|InternalServerError|ServiceUnavailable|BadGateway|RateLimit|APIError|Timeout(?!.*Command timed out)")
 
 
 async def install_tools(sandbox: Any) -> None:
@@ -215,17 +261,21 @@ async def install_tools(sandbox: Any) -> None:
 
 
 async def run_question(question: Question, out_dir: Path | str, sandbox: Any, *, model: str, setup: str,
-                       api_base: str | None = None, lm: LM | None = None, **overrides: Any) -> dict[str, Any]:
+                       api_base: str | None = None, lm: LM | None = None, prepare: Any = None,
+                       **overrides: Any) -> dict[str, Any]:
     """One episode on `question` in `sandbox`. Writes `<out_dir>/agent/` (the harness's logs),
-    `answer.txt` when the agent left an answer, and `episode.json`; returns that record."""
+    `answer.txt` when the agent left an answer, and `episode.json`; returns that record.
+    `prepare(agent)` is called once the agent is built (see teachclm/agent/editor.py)."""
     out_dir = Path(out_dir)
     (out_dir / "agent").mkdir(parents=True, exist_ok=True)
     agent = Agent(logs_dir=out_dir / "agent", model_name=model, api_base=api_base, **{**settings(setup), **overrides})
     agent.lm = lm
+    if prepare:
+        prepare(agent)
     await install_tools(sandbox)
     started, error = time.time(), None
     try:
-        await run_episode(agent, brief(question), sandbox)
+        await run_episode(agent, brief(question, setup), sandbox)
     except Exception as exc:  # noqa: BLE001 - recorded; what the agent wrote before it still counts
         error = f"{type(exc).__name__}: {exc}"[:500]
         if _INFRASTRUCTURE.search(error):
@@ -392,7 +442,8 @@ async def _warm(url: str, key: str) -> None:
 
 
 async def run_many(questions: list[Question], out: Path, *, setup: str, model: str, api_base: str,
-                   tool_env: dict[str, str], parallel: int = 32, rounds: int = 3, after_each: Any = None) -> dict[str, int]:
+                   tool_env: dict[str, str], parallel: int = 32, rounds: int = 3, after_each: Any = None,
+                   prepare: Any = None) -> dict[str, int]:
     """Run every question that has no `episode.json` under `out`, `parallel` at a time. A question
     whose episode crashes (sandbox or model server trouble) is started again from scratch, up to
     `rounds` times. `after_each` is called after every finished episode."""
@@ -408,7 +459,8 @@ async def run_many(questions: list[Question], out: Path, *, setup: str, model: s
             shutil.rmtree(folder, ignore_errors=True)          # leftovers of a crashed attempt
             try:
                 async with await ModalSandbox.create(IMAGE, WORKDIR, tool_env) as sandbox:
-                    record = await run_question(question, folder, sandbox, model=model, setup=setup, api_base=api_base)
+                    record = await run_question(question, folder, sandbox, model=model, setup=setup, api_base=api_base,
+                                                prepare=prepare)
             except Exception as exc:  # noqa: BLE001 - leaves no episode.json, so it is run again
                 counts["crashed"] += 1
                 print(f"CRASHED {setup} {question.query_id}: {type(exc).__name__}: {str(exc)[:200]}", flush=True)
@@ -430,13 +482,21 @@ async def run_many(questions: list[Question], out: Path, *, setup: str, model: s
 
 async def _run(args: argparse.Namespace) -> int:
     questions = load_questions(args.questions)
+    if args.heldout:
+        questions = [q for q in questions if q.query_id in held_out()]
     if args.ids:
         questions = [q for q in questions if q.query_id in set(args.ids)]
     questions = questions[: args.limit] if args.limit else questions
+    prepare, spent = None, None
+    if args.editor:
+        from teachclm.agent.editor import use_editor
+        spent = {"turns": 0, "input": 0, "output": 0}
+        key = _env("personal_anthropic_key")
+        prepare = lambda agent: use_editor(agent, args.editor, key, spent)  # noqa: E731
     counts = await run_many(questions, args.out, setup=args.setup, model=args.model, api_base=args.api_base,
                             tool_env={"BCP_URL": args.search_url, "BCP_TOOL_KEY": _env("BCP_TOOL_KEY")},
-                            parallel=args.parallel)
-    print(f"finished: {counts}", flush=True)
+                            parallel=args.parallel, prepare=prepare)
+    print(f"finished: {counts}" + (f"; editor usage: {spent}" if spent else ""), flush=True)
     return 0 if not counts["left"] else 1
 
 
@@ -449,6 +509,8 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--setup", choices=sorted(SETUPS), required=True)
     run.add_argument("--limit", type=int, help="only the first N questions")
     run.add_argument("--ids", nargs="+", help="only these question ids")
+    run.add_argument("--heldout", action="store_true", help="only the 200 held-out questions")
+    run.add_argument("--editor", help="a Claude model that writes the turns after the urgent reminder (headroom check)")
     run.add_argument("--parallel", type=int, default=32)
     run.add_argument("--model", default="openai/qwen35-9b")
     run.add_argument("--api-base", help="default: the teachclm-vllm app")
