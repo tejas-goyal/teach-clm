@@ -1,0 +1,23 @@
+# R1: zero-shot CLM + Sahil's compact-early prompt (configs/prompts/compact_early.md), on the M5 grid's
+# 300 eval tasks and settings. Runs on Tejas's lab workspace (profile teel-lab-ace-ai), on Yash's own
+# servers there (teachclm-vllm-yash, teachclm-retriever-yash).
+#   MODAL_PROFILE=teel-lab-ace-ai uv run modal run --detach infra/run_eval.py --config configs/eval_prompt_zs.yaml
+run_name: prompt-zs
+episode_fn: teachclm.agent.loop:eval_episode
+vllm_app: teachclm-vllm-yash
+retriever_app: teachclm-retriever-yash
+prompt_addendum_file: configs/prompts/compact_early.md
+policies: [clm]
+task_files:
+  - data/mem1/eval_hotpotqa_n2.jsonl
+  - data/mem1/eval_nq_n2.jsonl
+  - data/mem1/eval_hotpotqa_n4.jsonl
+  - data/mem1/eval_nq_n4.jsonl
+  - data/mem1/eval_hotpotqa_n8.jsonl
+  - data/mem1/eval_nq_n8.jsonl
+tasks_per_file: 50
+context_budget_tokens: 8192
+reserve_tokens: 2048
+temperature: 0.7
+top_p: 0.95
+concurrency: 8

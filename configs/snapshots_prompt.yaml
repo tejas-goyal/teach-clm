@@ -1,0 +1,22 @@
+# R4 (arm T with Sahil's prompt) starting contexts: zero-shot CLM + the prompt on the same 400 training
+# tasks as snap-mem1 (never eval tasks). The prompt tells the agent to compact once past half the
+# budget, so a snapshot is any pre-call state past half the wall (> 3072 of 6144 tokens; 3200 so an
+# edit is due under the "half" space rule).
+#   MODAL_PROFILE=teel-lab-ace-ai uv run modal run --detach infra/run_eval.py --config configs/snapshots_prompt.yaml
+#   MODAL_PROFILE=teel-lab-ace-ai uv run python -m teachclm.rl.snapshots build snap-prompt data/mem1/snapshots_prompt.jsonl
+run_name: snap-prompt
+episode_fn: teachclm.rl.snapshots:collect_episode
+vllm_app: teachclm-vllm-yash
+retriever_app: teachclm-retriever-yash
+prompt_addendum_file: configs/prompts/compact_early.md
+policies: [clm]
+task_files:
+  - data/mem1/train_hotpotqa_n4.jsonl
+  - data/mem1/train_nq_n4.jsonl
+tasks_per_file: 200
+snapshot_min_tokens: 3200
+context_budget_tokens: 8192
+reserve_tokens: 2048
+temperature: 1.0   # training sampling
+top_p: 1.0
+concurrency: 8
