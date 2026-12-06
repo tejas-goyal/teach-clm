@@ -20,6 +20,13 @@
 - R3 (arm A s25 + prompt) skipped: arm A barely differs from zero-shot.
 - Snapshot collection (zero-shot + prompt, training tasks, temp 1.0): score 0.385 HotpotQA / 0.395 NQ at N=4;
   3.9 / 1.7 edits per episode.
+- **Status ~09:00 Sun Dec 6:**
+  - R1 and R2 done (R1: 0.515/0.370/0.244 vs zero-shot 0.465/0.340/0.207; R2: 0.475/0.403/0.331, no gain over arm T s50 alone).
+  - R5 done: 25 steps, 3.22 h summed step time. Eval `prompt-aprompt-s25` (server `teachclm-vllm-yash-aprompt-s25`,
+    `configs/eval_prompt_aprompt_s25.yaml`) launched 08:30.
+  - R4 step 50 = 3.23 h summed step time = compute-matched to R5. Eval `prompt-tprompt-s50` (server
+    `teachclm-vllm-yash-tprompt-s50`, `configs/eval_prompt_tprompt_s50.yaml`) launched ~09:00.
+  - R4 keeps training to step 100 (~12:30); eval the final checkpoint as "more training", then delete the secret.
 
 ## CLEANUP (DONE Mon Nov 30 ~3:40 AM: secret deleted and confirmed gone)
 - ~~Delete Yash's SAIL key from Tejas's shared lab workspace: `MODAL_PROFILE=teel-lab-ace-ai uvx modal secret delete teachclm-teacher-yash` (created Nov 29 ~17:30 for arm T on MEM1).~~
