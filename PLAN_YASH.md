@@ -49,7 +49,9 @@
     - step 50 (3.23 h): 0.155 / 0.048 / 0.011 [~85].
     - Story: arm T + prompt helps early (step 10 ~ arm T s50 without prompt-training: +0.071 vs +0.087), then the
       "always edit" habit grows (9 -> 27 -> 85 edits) and the agent collapses into the rewrite loop.
-  - Step 30 eval resumed 13:50 (cut off when the session ended).
+  - **R4 step 30 (1.69 h), done 16:30:** 0.435 / 0.315 / 0.152 [58 edits at N=8]; vs prompt-only -0.080 / -0.055 /
+    -0.091, all significant. (12 N=8 NQ tasks ran twice on resume; paired.py keeps one per task.)
+  - All R4 evals done. Full curve at N=8: s10 0.315 > s20 0.270 > s30 0.152 > s50 0.011 (prompt-only 0.244).
 
 ## CLEANUP (DONE Mon Nov 30 ~3:40 AM: secret deleted and confirmed gone)
 - ~~Delete Yash's SAIL key from Tejas's shared lab workspace: `MODAL_PROFILE=teel-lab-ace-ai uvx modal secret delete teachclm-teacher-yash` (created Nov 29 ~17:30 for arm T on MEM1).~~
