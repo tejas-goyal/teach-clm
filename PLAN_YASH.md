@@ -1,5 +1,26 @@
 # Yash's part of teach-clm: infra + baselines + arm A + analysis
 
+## CLEANUP (PENDING): delete the SAIL teacher secret when R4 ends
+- `MODAL_PROFILE=teel-lab-ace-ai uv run modal secret delete teachclm-teacher-yash` (re-created Sun Dec 6 ~05:30 ET for R4).
+
+## SAHIL'S PROMPT RUNS (Sun Dec 6, for the final report): all on Tejas's lab workspace (`teel-lab-ace-ai`)
+- **Prompt:** `configs/prompts/compact_early.md` (Sahil's "compact early" advice), appended to the end of CLM's
+  "Managing your context" section (`policies.with_addendum`); logged per row as `prompt_addendum_sha256`.
+- **Infra (Yash's own apps there, no name clash with Tejas's):** `teachclm-vllm-yash`,
+  `teachclm-vllm-yash-tmain-s50` (arm T s50 LoRA), `teachclm-retriever-yash` (fp16 vectors written to the
+  shared `teachclm-wiki18` volume).
+- **R1** `prompt-zs`: zero-shot CLM + prompt, 300 eval tasks (`configs/eval_prompt_zs.yaml`).
+- **R2** `prompt-tmain-s50`: arm T step 50 (trained without the prompt) + prompt (`configs/eval_prompt_tmain_s50.yaml`).
+- **R4** `armt-mem1-prompt`: arm T trained from the prompt. Same settings as `armt-mem1-yash-main`, except:
+  - snapshots: `snap-prompt` (same 400 training tasks as snap-mem1, states past half the wall, >= 3200 tokens):
+    1,199 snapshots, median 4,464 tokens; the untrained agent edits at 14% of them;
+  - space rule `half` (`teachclm.teacher.mem1.space_for`): an edit is due once past half the wall, to match the prompt.
+  - Compare at the checkpoint nearest arm A's training time, as before.
+- **R5** `arm-a-prompt`: arm A (CLM recipe) trained from the prompt, 25 steps, same settings as arm-a-9b-run1.
+- R3 (arm A s25 + prompt) skipped: arm A barely differs from zero-shot.
+- Snapshot collection (zero-shot + prompt, training tasks, temp 1.0): score 0.385 HotpotQA / 0.395 NQ at N=4;
+  3.9 / 1.7 edits per episode.
+
 ## CLEANUP (DONE Mon Nov 30 ~3:40 AM: secret deleted and confirmed gone)
 - ~~Delete Yash's SAIL key from Tejas's shared lab workspace: `MODAL_PROFILE=teel-lab-ace-ai uvx modal secret delete teachclm-teacher-yash` (created Nov 29 ~17:30 for arm T on MEM1).~~
 
