@@ -1,7 +1,7 @@
 # Yash's part of teach-clm: infra + baselines + arm A + analysis
 
-## CLEANUP (PENDING): delete the SAIL teacher secret when R4 ends
-- `MODAL_PROFILE=teel-lab-ace-ai uv run modal secret delete teachclm-teacher-yash` (re-created Sun Dec 6 ~05:30 ET for R4).
+## CLEANUP (DONE Sun Dec 6 ~10:10: secret deleted and confirmed gone after R4 stopped)
+- ~~`MODAL_PROFILE=teel-lab-ace-ai uv run modal secret delete teachclm-teacher-yash` (re-created Sun Dec 6 ~05:30 ET for R4).~~
 
 ## SAHIL'S PROMPT RUNS (Sun Dec 6, for the final report): all on Tejas's lab workspace (`teel-lab-ace-ai`)
 - **Prompt:** `configs/prompts/compact_early.md` (Sahil's "compact early" advice), appended to the end of CLM's
@@ -31,7 +31,15 @@
     - vs arm A without the prompt (arm-a-run1-step25): +0.000 / +0.005 / +0.069 [+0.025, +0.113]; N=8 significant
       (context-limit endings 39% -> 11%): the prompt helps arm A as it helps zero-shot; arm A training adds little on top.
     - arm T s50 + prompt (R2) - prompt-only at N=8: +0.087 [+0.036, +0.138].
-  - R4 keeps training to step 100 (~12:30); eval the final checkpoint as "more training", then delete the secret.
+  - **R4 step 50 eval collapsed** (partial, 224/300 at 09:45): 0.17 / 0.06 / 0.02 at N=2/4/8. 170/224 episodes hit
+    max_iters, 76 edits per episode: an edit loop (rewrite the whole file with `cat > ... <<EOF`; the command itself
+    lands in the context, which looks big again, so it rewrites again; context never past ~3.2K tokens).
+    Likely cause: every training snapshot had >= 3200 tokens, above the half rule's 3072 threshold, so an edit was
+    (almost) always "due" and rewarded; the policy never saw a state where not editing is right ("always edit").
+    The main arm T run (comfort rule) did see such states.
+  - R4 training stopped ~10:06 during step 66 (laptop lost network; Modal cancelled the detached runs). Last
+    checkpoint: step 60. Not restarted. R4 s50 eval resumed ~10:10.
+  - TODO: eval R4 steps 10/20/30 to see when the loop starts.
 
 ## CLEANUP (DONE Mon Nov 30 ~3:40 AM: secret deleted and confirmed gone)
 - ~~Delete Yash's SAIL key from Tejas's shared lab workspace: `MODAL_PROFILE=teel-lab-ace-ai uvx modal secret delete teachclm-teacher-yash` (created Nov 29 ~17:30 for arm T on MEM1).~~
