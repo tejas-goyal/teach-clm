@@ -58,6 +58,17 @@ def _system(template: str, budget_tokens: int, strict_target: int) -> str:
             .replace("{{finish_instructions}}", FinishPolicy("submit").prompt_fragment()))
 
 
+def with_addendum(template: str, addendum: str) -> str:
+    """Extra context-management advice (e.g. Sahil's "compact early" prompt) appended to the end of the
+    "## Managing your context" section, just before the finish instructions."""
+    if not addendum:
+        return template
+    i = template.index("{{finish_instructions}}")
+    indent = template[template.rindex("\n", 0, i) + 1: i]  # the template's own indentation, if any
+    block = "\n".join((indent + line) if line.strip() else "" for line in addendum.strip().splitlines())
+    return template[:i] + block.lstrip() + "\n\n" + indent + template[i:]
+
+
 BASELINE_GOAL = ("**Goal: maximize task success** — keep going until the task is done or you run out of "
                  "budget (no penalty for extra turns). Your context budget is {{context_budget}}.\n\n")
 
@@ -83,9 +94,12 @@ class Policy:
     uses_ctx_file = False
     manages_history = False  # drops/summarizes old turns itself before each call
 
-    def __init__(self, budget_tokens: int, reserve_tokens: int = 2048):
+    def __init__(self, budget_tokens: int, reserve_tokens: int = 2048, prompt_addendum: str = ""):
         self.budget_tokens = budget_tokens
         self.reserve_tokens = reserve_tokens
+        self.prompt_addendum = (prompt_addendum or "").strip()
+        if self.prompt_addendum and not self.uses_ctx_file:
+            raise ValueError(f"prompt_addendum is for the CLM policy only, not {self.name}")
         self.budget = self.make_budget()
 
     def make_budget(self) -> BudgetController:
@@ -144,7 +158,8 @@ class Clm(Policy):
                                 compaction_hint=CLM_COMPACTION_HINT.format(ctx_file=CTX_FILE))
 
     def system_prompt(self) -> str:
-        return _system(CLM_SYSTEM_TEMPLATE, self.budget_tokens, self.budget.strict_target)
+        return _system(with_addendum(CLM_SYSTEM_TEMPLATE, self.prompt_addendum), self.budget_tokens,
+                       self.budget.strict_target)
 
 
 POLICIES = {p.name: p for p in (Full, Truncate, Summarize, Clm)}
@@ -162,10 +177,12 @@ def describe(pol: Policy) -> dict[str, Any]:
         "nudge_ratios": list(b.nudge_ratios), "persistent_nudge_ratio": b.persistent_nudge_ratio,
         "max_num_retry_on_limit": b.max_num_retry_on_limit, "retry_edit_margin_tokens": b.retry_edit_margin,
     }
+    if pol.prompt_addendum:
+        d["prompt_addendum_sha256"] = hashlib.sha256(pol.prompt_addendum.encode()).hexdigest()[:16]
     if isinstance(pol, Summarize):
         d.update(summary_ratio=0.9, summary_keep_recent=2, summary_max_tokens=1024)
     return d
 
 
-def make_policy(name: str, budget_tokens: int, reserve_tokens: int = 2048) -> Policy:
-    return POLICIES[name](budget_tokens, reserve_tokens)
+def make_policy(name: str, budget_tokens: int, reserve_tokens: int = 2048, prompt_addendum: str = "") -> Policy:
+    return POLICIES[name](budget_tokens, reserve_tokens, prompt_addendum)

@@ -130,13 +130,14 @@ async def run_episode(
     keep_tokens: bool = False,
     sandbox: Optional[LocalSandbox] = None,
     snapshot_hook: Optional[Callable[[dict], None]] = None,
+    prompt_addendum: str = "",
 ) -> Episode:
     """One episode. `snapshot_hook`, if given, is called before every LM call with the exact state the
     call sees (a copy of the messages, the protected prefix length, the controller's token count,
     the answers recorded so far): arm T starts its single-edit samples from these
     (teachclm.rl.snapshots)."""
     t_start = time.time()
-    pol = policy if isinstance(policy, Policy) else make_policy(policy, budget_tokens, reserve_tokens)
+    pol = policy if isinstance(policy, Policy) else make_policy(policy, budget_tokens, reserve_tokens, prompt_addendum)
     budget = pol.budget
     summarize_lm = _summarize_lm(lm, enable_thinking)
     sb = sandbox or LocalSandbox(env={"TEACHCLM_RETRIEVER_URL": retriever_url, "TEACHCLM_N": str(task.n)})
@@ -341,6 +342,7 @@ def episode_settings(cfg: dict, n: int) -> dict:
         "command_timeout": int(c.get("command_timeout", 120)),
         "edit_gate": str(c.get("edit_gate", CLM_EDIT_GATE)),
         "flops_model_key": c.get("flops_model_key", "9b"),
+        "prompt_addendum": str(c.get("prompt_addendum") or ""),
     }
 
 
@@ -355,5 +357,6 @@ async def eval_episode(task: Task, policy: str, *, lm, retriever_url: str, cfg: 
                      "git_sha": cfg.get("git_sha"), "model": cfg.get("model", "Qwen/Qwen3.5-9B"),
                      "model_revision": cfg.get("model_revision"), "served_model": cfg.get("served_model"),
                      "policy_settings": describe(make_policy(policy, settings["budget_tokens"],
-                                                             settings["reserve_tokens"]))}
+                                                             settings["reserve_tokens"],
+                                                             settings["prompt_addendum"]))}
     return row

@@ -268,10 +268,13 @@ class Teacher:
 
     async def score_edit(self, facts: list[dict[str, Any]], before: str, after: str, added: list[str], *, task: str,
                          tokens_before: int, tokens_after: int, budget: int, observation: int,
-                         checks: Sequence[dict[str, Any] | None] = (), audit: bool = False, salt: str = "") -> Score:
+                         checks: Sequence[dict[str, Any] | None] = (), audit: bool = False, salt: str = "",
+                         space: float | None = None) -> Score:
         """An applied edit. `facts` comes from `needed_facts` on the same `before`. An edit that
-        buys no room scores 0 without a model call."""
-        space = space_value(tokens_before, tokens_after, budget, observation)
+        buys no room scores 0 without a model call. `space`, if given, replaces space_value (a
+        dataset adapter with its own space rule, e.g. teachclm.teacher.mem1.space_for)."""
+        if space is None:
+            space = space_value(tokens_before, tokens_after, budget, observation)
         checks = [c for c in checks if c]
         details: dict[str, Any] = {"facts": facts, "checks": checks, "tokens": [tokens_before, tokens_after, budget, observation]}
         if space == 0:

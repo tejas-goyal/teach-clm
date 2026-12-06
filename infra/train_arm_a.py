@@ -200,6 +200,7 @@ def train(a: dict) -> dict:
            "TEACHCLM_EDIT_REWARD": a.get("edit_reward") or "formula",
            "TEACHCLM_ARMT_COMPACT_NOTICE": "1" if a.get("compact_notice") else "0",
            "TEACHCLM_ARMT_ANSWER_REWARD": a.get("answer_reward") or "zero",
+           "TEACHCLM_ARMT_SPACE_RULE": a.get("space_rule") or "comfort",
            "TEACHCLM_TEACHER_BACKEND": a.get("teacher_backend") or "sail",
            "TEACHCLM_RETRIEVER_URL": a.get("retriever_url") or "",
            "TEACHCLM_SANDBOX_BASE": "/var/tmp/teachclm"}
@@ -274,7 +275,8 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
          run_name: str = "toy-rewrite", seed: int = 0, gpu_mem_util: float = 0.5, memory_gb: int = 32,
          micro_train: int = 1, micro_fwd: int = 2, resume: bool = False, snapshots: str = "",
          edit_reward: str = "formula", teacher_secret: str = "teachclm-teacher", compact_notice: bool = False,
-         max_hours: float = 0.0, answer_reward: str = "zero", teacher_backend: str = "sail", cpu: int = 0):
+         max_hours: float = 0.0, answer_reward: str = "zero", teacher_backend: str = "sail", cpu: int = 0,
+         prompt_addendum_file: str = "", space_rule: str = "comfort", retriever_app: str = "teachclm-retriever"):
     n_gpus = int(gpu.split(":")[1]) if ":" in gpu else 1
     mem1 = task in ("mem1", "mem1-edit")
     arm_t = task == "mem1-edit"
@@ -284,6 +286,9 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
     episode_cfg = {"context_budget_tokens": budget, "max_tokens_per_turn": 2048, "max_steps": 40,
                    "enable_thinking": False, "edit_gate": "shrink",
                    "flops_model_key": "9b" if "9B" in model else None}
+    if prompt_addendum_file:  # extra CLM prompt text; arm A episodes use it, arm T snapshots already carry it
+        episode_cfg["prompt_addendum"] = (ROOT / prompt_addendum_file).read_text(encoding="utf-8").strip()
+    assert space_rule in ("comfort", "half"), space_rule
     a = {
         "task": task, "model": model, "n_gpus": n_gpus, "steps": steps, "batch": batch, "n_samples": n_samples,
         "n_questions": n_questions, "lr": lr, "lora_rank": lora_rank, "w_eff": w_eff,
@@ -292,14 +297,14 @@ def main(task: str = "toy", model: str = "Qwen/Qwen3.5-0.8B", gpu: str = "L40S",
         "rollout": ("teachclm.rl.edit_rollout:edit_rollout" if arm_t else
                     "teachclm.rl.mem1_rollout:clm_rollout" if mem1 else "teachclm.rl.toy:toy_rollout"),
         "snapshots": snapshots, "edit_reward": edit_reward, "compact_notice": compact_notice,
-        "answer_reward": answer_reward, "teacher_backend": teacher_backend,
+        "answer_reward": answer_reward, "teacher_backend": teacher_backend, "space_rule": space_rule,
         "episode_cfg": episode_cfg,
         # lengths: the dataset prompt is just the task; a turn's prompt is the whole context (budget + template)
         "max_prompt": 2048 if mem1 else 512,
         "max_input": budget + 6144 if mem1 else 2048,
         "max_generate": 2048 if mem1 else 64,
         "temperature": 1.0, "top_p": 1.0,
-        "retriever_url": (modal.Cls.from_name("teachclm-retriever", "Retriever")().web.get_web_url()
+        "retriever_url": (modal.Cls.from_name(retriever_app, "Retriever")().web.get_web_url()
                           if mem1 and not arm_t else ""),
     }
     opts = {}

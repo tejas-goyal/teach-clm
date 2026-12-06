@@ -31,7 +31,9 @@ ENCODER_REVISION = "f52bf8ec8c7124536f0efb74aca902b2995e5bcd"
 VECTORS_FP16 = f"{DATA}/e5_vectors_fp16.npy"   # the flat index's vectors, written by to_fp16()
 GPU = os.environ.get("TEACHCLM_RETRIEVER_GPU", "L40S")  # 48 GB: holds the 32 GB of vectors
 
-app = modal.App("teachclm-retriever")
+# TEACHCLM_RETRIEVER_APP: deploy under another name (e.g. on a shared workspace that already has one)
+APP_NAME = os.environ.get("TEACHCLM_RETRIEVER_APP", "teachclm-retriever")
+app = modal.App(APP_NAME)
 wiki = modal.Volume.from_name("teachclm-wiki18", create_if_missing=True)
 hf_cache = modal.Volume.from_name("teachclm-hf-cache", create_if_missing=True)
 

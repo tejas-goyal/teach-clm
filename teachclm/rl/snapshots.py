@@ -49,7 +49,8 @@ async def collect_episode(task, policy: str, *, lm, retriever_url: str, cfg: dic
                      "git_sha": cfg.get("git_sha"), "served_model": cfg.get("served_model"),
                      "snapshot_min_tokens": min_tokens,
                      "policy_settings": describe(make_policy(policy, settings["budget_tokens"],
-                                                             settings["reserve_tokens"]))}
+                                                             settings["reserve_tokens"],
+                                                             settings["prompt_addendum"]))}
     return row
 
 

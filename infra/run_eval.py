@@ -177,6 +177,8 @@ def main(config: str, summary_only: bool = False, shard_size: int = 16, limit: i
 
     load_dotenv()
     cfg = yaml.safe_load(Path(config).read_text())
+    if cfg.get("prompt_addendum_file"):  # extra CLM prompt text (e.g. Sahil's compact-early advice), sent inline
+        cfg["prompt_addendum"] = (ROOT / cfg["prompt_addendum_file"]).read_text(encoding="utf-8").strip()
     run_name = cfg["run_name"]
     stems = [Path(f).stem for f in cfg["task_files"]]
     assert len(set(stems)) == len(stems), "task files must have distinct names"
@@ -195,7 +197,7 @@ def main(config: str, summary_only: bool = False, shard_size: int = 16, limit: i
         cfg["git_sha"] += "+dirty" if dirty else ""
         cfg["model_revision"] = REVISION
         cfg["vllm_url"] = modal.Function.from_name(cfg.get("vllm_app", "teachclm-vllm"), "serve").get_web_url()
-        cfg["retriever_url"] = modal.Cls.from_name("teachclm-retriever", "Retriever")().web.get_web_url()
+        cfg["retriever_url"] = modal.Cls.from_name(cfg.get("retriever_app", "teachclm-retriever"), "Retriever")().web.get_web_url()
         done = done_ids.remote(run_name)
         items = []
         for policy in cfg["policies"]:

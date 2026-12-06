@@ -103,13 +103,33 @@ def teacher():
     return _TEACHER
 
 
+def space_for(tokens_before: int, tokens_after: int, rule: str | None = None) -> float:
+    """The space term. Rule "comfort" (default; the main arm T run): Tejas's space_value, so an edit
+    earns space only when there was less than comfortable room (2 searches) left. Rule "half" (arm T
+    with Sahil's compact-early prompt, which tells the agent to compact once past half the budget):
+    an edit is due once the context is past half the wall; then 1.0 if it leaves comfortable room,
+    0.5 if it bought at least one search of room but not comfort, 0.0 if it bought less. This is the
+    same change Tejas made on BrowseComp-Plus to match his guided prompt (docs/teacher.md, v3 tweak 1)."""
+    from teachclm.teacher.score import COMFORTABLE, room, space_value
+
+    rule = rule or os.environ.get("TEACHCLM_ARMT_SPACE_RULE", "comfort")
+    if rule == "comfort":
+        return space_value(tokens_before, tokens_after, WALL_TOKENS, OBSERVATION_TOKENS)
+    if rule != "half":
+        raise ValueError(f"unknown space rule {rule!r}")
+    if tokens_before <= WALL_TOKENS // 2:
+        return 0.0
+    before, after = room(tokens_before, WALL_TOKENS, OBSERVATION_TOKENS), room(tokens_after, WALL_TOKENS, OBSERVATION_TOKENS)
+    if after - before < 1:
+        return 0.0
+    return 1.0 if after >= COMFORTABLE else 0.5
+
+
 async def reward(before: str, after: str, task: Mem1Task, answered: dict[int, str],
                  tokens_before: int, tokens_after: int) -> tuple[float, dict[str, Any]]:
     """The teacher's score for one applied edit. Raises if the grader gave no verdict (the rollout
     then leaves the reply out of training)."""
-    from teachclm.teacher.score import space_value
-
-    space = space_value(tokens_before, tokens_after, WALL_TOKENS, OBSERVATION_TOKENS)
+    space = space_for(tokens_before, tokens_after)
     info: dict[str, Any] = {"space": space}
     if space == 0:  # no room bought: 0 without a call (as score_edit, but skipping the facts call)
         info.update(retention=None, faithful=None, kind="edit")
@@ -118,7 +138,7 @@ async def reward(before: str, after: str, task: Mem1Task, answered: dict[int, st
     facts = await t.needed_facts(oracle(task, answered), before)
     score = await t.score_edit(facts, before, after, added_spans(before, after), task=task.instruction(),
                                tokens_before=tokens_before, tokens_after=tokens_after, budget=WALL_TOKENS,
-                               observation=OBSERVATION_TOKENS, checks=[trail(before, after)])
+                               observation=OBSERVATION_TOKENS, checks=[trail(before, after)], space=space)
     if score.total is None:
         raise RuntimeError("teacher gave no verdict")
     info.update(retention=score.retention, faithful=score.faithfulness, kind=score.kind, n_facts=len(facts),

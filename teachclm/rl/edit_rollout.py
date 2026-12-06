@@ -66,7 +66,7 @@ async def edit_sample(snap: dict, lm, *, settings: dict, reward: Callable | None
     messages = copy.deepcopy(snap["messages"])
     protect = int(snap["protect"])
     answered = {int(k): v for k, v in (snap.get("answered") or {}).items()}
-    pol = make_policy("clm", settings["budget_tokens"], settings["reserve_tokens"])
+    pol = make_policy("clm", settings["budget_tokens"], settings["reserve_tokens"], settings["prompt_addendum"])
     pol.budget.protect_prefix = protect
     sb = LocalSandbox(env={"TEACHCLM_RETRIEVER_URL": "http://127.0.0.1:9", "TEACHCLM_N": str(task.n)})
     sb.answers_path.write_text(json.dumps({str(k): v for k, v in answered.items()}))
