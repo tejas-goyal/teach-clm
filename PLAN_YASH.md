@@ -26,6 +26,11 @@
     `configs/eval_prompt_aprompt_s25.yaml`) launched 08:30.
   - R4 step 50 = 3.23 h summed step time = compute-matched to R5. Eval `prompt-tprompt-s50` (server
     `teachclm-vllm-yash-tprompt-s50`, `configs/eval_prompt_tprompt_s50.yaml`) launched ~09:00.
+  - **R5 result (09:06), N=2/4/8:** 0.500 / 0.385 / 0.280 (context-limit endings at N=8: 11%).
+    - vs prompt-only (R1): -0.015 / +0.015 / +0.036 [-0.006, +0.077]; none significant.
+    - vs arm A without the prompt (arm-a-run1-step25): +0.000 / +0.005 / +0.069 [+0.025, +0.113]; N=8 significant
+      (context-limit endings 39% -> 11%): the prompt helps arm A as it helps zero-shot; arm A training adds little on top.
+    - arm T s50 + prompt (R2) - prompt-only at N=8: +0.087 [+0.036, +0.138].
   - R4 keeps training to step 100 (~12:30); eval the final checkpoint as "more training", then delete the secret.
 
 ## CLEANUP (DONE Mon Nov 30 ~3:40 AM: secret deleted and confirmed gone)
