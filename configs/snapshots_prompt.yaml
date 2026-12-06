@@ -1,4 +1,4 @@
-# R4 (arm T with Sahil's prompt) starting contexts: zero-shot CLM + the prompt on the same 400 training
+# R4 (arm T with Sahil's prompt) starting contexts: zero-shot CLM + the prompt on the first 200 of the same training
 # tasks as snap-mem1 (never eval tasks). The prompt tells the agent to compact once past half the
 # budget, so a snapshot is any pre-call state past half the wall (> 3072 of 6144 tokens; 3200 so an
 # edit is due under the "half" space rule).
@@ -13,7 +13,7 @@ policies: [clm]
 task_files:
   - data/mem1/train_hotpotqa_n4.jsonl
   - data/mem1/train_nq_n4.jsonl
-tasks_per_file: 200
+tasks_per_file: 100
 snapshot_min_tokens: 3200
 context_budget_tokens: 8192
 reserve_tokens: 2048
