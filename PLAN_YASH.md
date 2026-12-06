@@ -42,6 +42,14 @@
   - **R4 step 50 eval, complete (10:31), 300/300:** 0.155 / 0.048 / 0.011 at N=2/4/8; 62-88 edits per episode.
   - R4 steps 10/20/30 evals launched 10:35 (`configs/eval_prompt_tprompt_s{10,20,30}.yaml`, one server
     `teachclm-vllm-yash-tprompt-early` with all three adapters), to see when the loop starts.
+  - **R4 steps 10/20 results (13:50), N=2/4/8; edits per episode at N=8 in brackets:**
+    - step 10 (0.52 h of training): 0.510 / 0.372 / 0.315 [9.3]; vs prompt-only at N=8 +0.071 [+0.026, +0.116],
+      significant; vs R5 (arm A + prompt, 3.22 h) at N=8 +0.035 [-0.009, +0.081].
+    - step 20 (1.11 h): 0.450 / 0.370 / 0.270 [27.4]; N=2 -0.065 [-0.100, -0.030] vs prompt-only (significant drop).
+    - step 50 (3.23 h): 0.155 / 0.048 / 0.011 [~85].
+    - Story: arm T + prompt helps early (step 10 ~ arm T s50 without prompt-training: +0.071 vs +0.087), then the
+      "always edit" habit grows (9 -> 27 -> 85 edits) and the agent collapses into the rewrite loop.
+  - Step 30 eval resumed 13:50 (cut off when the session ended).
 
 ## CLEANUP (DONE Mon Nov 30 ~3:40 AM: secret deleted and confirmed gone)
 - ~~Delete Yash's SAIL key from Tejas's shared lab workspace: `MODAL_PROFILE=teel-lab-ace-ai uvx modal secret delete teachclm-teacher-yash` (created Nov 29 ~17:30 for arm T on MEM1).~~
