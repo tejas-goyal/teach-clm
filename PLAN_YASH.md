@@ -39,7 +39,9 @@
     The main arm T run (comfort rule) did see such states.
   - R4 training stopped ~10:06 during step 66 (laptop lost network; Modal cancelled the detached runs). Last
     checkpoint: step 60. Not restarted. R4 s50 eval resumed ~10:10.
-  - TODO: eval R4 steps 10/20/30 to see when the loop starts.
+  - **R4 step 50 eval, complete (10:31), 300/300:** 0.155 / 0.048 / 0.011 at N=2/4/8; 62-88 edits per episode.
+  - R4 steps 10/20/30 evals launched 10:35 (`configs/eval_prompt_tprompt_s{10,20,30}.yaml`, one server
+    `teachclm-vllm-yash-tprompt-early` with all three adapters), to see when the loop starts.
 
 ## CLEANUP (DONE Mon Nov 30 ~3:40 AM: secret deleted and confirmed gone)
 - ~~Delete Yash's SAIL key from Tejas's shared lab workspace: `MODAL_PROFILE=teel-lab-ace-ai uvx modal secret delete teachclm-teacher-yash` (created Nov 29 ~17:30 for arm T on MEM1).~~
